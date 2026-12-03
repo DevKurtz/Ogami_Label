@@ -266,6 +266,13 @@ class WorkbookImporter
                 }
                 if ($value !== '') $extras[] = ['name' => $header, 'value' => $value];
             }
+            $row = $this->restoreSerialLeadingZeroes($row);
+            foreach ($extras as &$extra) {
+                if (preg_match('/serial|qr/i', $extra['name'])) {
+                    $extra['value'] = $this->restoreSerialLeadingZeroesInCode((string) $extra['value'], $row['serialNo'] ?: $row['serialNumber']);
+                }
+            }
+            unset($extra);
             $row['customFields'] = $extras;
             if (!count(array_filter(array_slice($row, 0, count(self::FIELDS)), fn ($value) => $value !== '')) && !$extras) {
                 continue;
@@ -338,6 +345,36 @@ class WorkbookImporter
     private function normalize(string $value): string
     {
         return Str::upper(preg_replace('/[^\pL\pN]/u', '', str_replace(['①', '②', '⓵', '⓶'], ['1', '2', '1', '2'], $value)) ?? '');
+    }
+
+    private function restoreSerialLeadingZeroes(array $row): array
+    {
+        $serialDigits = '';
+        foreach ([$row['serialNo'] ?? '', $row['serialNumber'] ?? ''] as $candidate) {
+            $digits = preg_replace('/\D/', '', (string) $candidate) ?? '';
+            if (preg_match('/^0+\d+$/', $digits)) {
+                $serialDigits = $digits;
+                break;
+            }
+        }
+        if ($serialDigits === '') return $row;
+
+        foreach (['serialCode', 'qrCode'] as $field) {
+            $row[$field] = $this->restoreSerialLeadingZeroesInCode((string) ($row[$field] ?? ''), $serialDigits);
+        }
+
+        return $row;
+    }
+
+    private function restoreSerialLeadingZeroesInCode(string $code, string $serial): string
+    {
+        $serialDigits = preg_replace('/\D/', '', $serial) ?? '';
+        $significantSerial = ltrim($serialDigits, '0');
+        if ($code === '' || $serialDigits === '' || $significantSerial === '') return $code;
+
+        return preg_replace_callback('/\d+/', static function (array $match) use ($serialDigits, $significantSerial): string {
+            return ltrim($match[0], '0') === $significantSerial ? $serialDigits : $match[0];
+        }, $code) ?? $code;
     }
 
     private function formatMfgDate(string $value): string

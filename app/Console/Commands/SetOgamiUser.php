@@ -11,7 +11,8 @@ class SetOgamiUser extends Command
     protected $signature = 'ogami:user
         {username : Approved sign-in username}
         {--email= : Existing account email to preserve its workbook history}
-        {--name= : Display name for this account}';
+        {--name= : Display name for this account}
+        {--from-env : Read the password from OGAMI_BOOTSTRAP_PASSWORD}';
 
     protected $description = 'Create or update an approved username and password account';
 
@@ -37,14 +38,9 @@ class SetOgamiUser extends Command
         }
 
         $user = $byEmail ?? $byUsername;
-        if (! $user && $email === '') {
-            $legacyAccounts = User::query()->whereNotNull('google_id')->whereNull('username')->limit(2)->get();
-            if ($legacyAccounts->count() > 1) {
-                $this->error('Several existing Google accounts were found. Pass --email=... to preserve the correct account history.');
-                return self::FAILURE;
-            }
-            $user = $legacyAccounts->first();
-        }
+        // Do not attach an approved username to an arbitrary legacy Google
+        // account when its owner is ambiguous. A new account keeps all legacy
+        // workbooks private and untouched until an explicit email is supplied.
         $user ??= new User;
         if ($email === '') {
             $email = $user->email ?: 'ogami+'.Str::slug($username).'@accounts.ogami.local';
@@ -55,10 +51,23 @@ class SetOgamiUser extends Command
             return self::FAILURE;
         }
 
-        $password = $this->secret('Password (12 characters minimum)');
-        $confirmation = $this->secret('Confirm password');
-        if (! is_string($password) || mb_strlen($password) < 12 || ! hash_equals($password, (string) $confirmation)) {
-            $this->error('Passwords must match and contain at least 12 characters. No account was changed.');
+        if ($this->option('from-env')) {
+            $password = getenv('OGAMI_BOOTSTRAP_PASSWORD');
+            if (! is_string($password) || $password === '') {
+                $this->error('OGAMI_BOOTSTRAP_PASSWORD is missing. No account was changed.');
+                return self::FAILURE;
+            }
+        } else {
+            $password = $this->secret('Password (12 characters minimum)');
+            $confirmation = $this->secret('Confirm password');
+            if (! is_string($password) || ! hash_equals($password, (string) $confirmation)) {
+                $this->error('Passwords must match. No account was changed.');
+                return self::FAILURE;
+            }
+        }
+
+        if (mb_strlen($password) < 12) {
+            $this->error('Passwords must contain at least 12 characters. No account was changed.');
             return self::FAILURE;
         }
 

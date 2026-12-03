@@ -52,7 +52,7 @@ class LabelController extends Controller
         ])->header('Cache-Control', 'private, no-store');
     }
 
-    private function renderLabel(LabelRecord $record): Response
+    public function renderLabel(LabelRecord $record): Response
     {
         $data = $record->data;
         $batch = $record->batch;

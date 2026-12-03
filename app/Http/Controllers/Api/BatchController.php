@@ -8,6 +8,7 @@ use App\Models\WorkbookBatch;
 use App\Services\WorkbookImporter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Str;
@@ -27,6 +28,62 @@ class BatchController extends Controller
         } catch (\Throwable) {
             throw ValidationException::withMessages(['file' => 'The workbook could not be analyzed. Check that it is a valid Excel file.']);
         }
+    }
+
+    public function preview(Request $request, WorkbookImporter $importer, LabelController $labels): Response
+    {
+        foreach (['table', 'codeTypes', 'labelTemplate'] as $field) {
+            $value = $request->input($field);
+            if (is_string($value)) {
+                $decoded = json_decode($value, true);
+                if (json_last_error() === JSON_ERROR_NONE) $request->merge([$field => $decoded]);
+            }
+        }
+        $validated = $request->validate([
+            'file' => ['required', 'file', 'max:4096', 'mimes:xlsx,xlsm,xls,csv'],
+            'table' => ['required', 'array'],
+            'table.id' => ['required', 'string', 'max:100'],
+            'table.sheetIndex' => ['required', 'integer', 'min:0'],
+            'table.headerRow' => ['required', 'integer', 'min:1'],
+            'table.startColumn' => ['required', 'integer', 'min:1'],
+            'table.endColumn' => ['required', 'integer', 'min:1'],
+            'table.endRow' => ['required', 'integer', 'min:2'],
+            'codeTypes' => ['present', 'array'],
+            'labelTemplate' => ['nullable', 'array'],
+            'labelTemplate.elements' => ['required_with:labelTemplate', 'array', 'min:1', 'max:80'],
+        ]);
+
+        try {
+            $imported = $importer->import($validated['file']->getRealPath(), $validated['table']);
+        } catch (RuntimeException $exception) {
+            throw ValidationException::withMessages(['file' => $exception->getMessage()]);
+        }
+
+        $legacyFormat = $importer->isLegacyFormat($imported['headers']);
+        if (!$legacyFormat && empty($validated['labelTemplate']['elements'])) {
+            throw ValidationException::withMessages(['file' => 'No saved design matches this workbook. Create a design before previewing it.']);
+        }
+
+        $batch = new WorkbookBatch([
+            'field_config' => $validated['codeTypes'],
+            'label_template' => $legacyFormat ? null : $validated['labelTemplate'],
+        ]);
+        $entry = $imported['rows'][0];
+        $data = $entry['data'];
+        $record = new LabelRecord([
+            'row_number' => $entry['row_number'],
+            'serial_no' => $data['serialNo'] ?? null,
+            'part_number' => $data['partNumber'] ?? null,
+            'qr_code' => $data['qrCode'] ?? '',
+            'serial_code' => $data['serialCode'] ?? '',
+            'quantity_code' => $data['quantityCode'] ?? '',
+            'part_number_code' => $data['partNumberCode'] ?? '',
+            'supplier_code' => $data['supplierCode'] ?? '',
+            'data' => $data,
+        ]);
+        $record->setRelation('batch', $batch);
+
+        return $labels->renderLabel($record)->header('Cache-Control', 'private, no-store');
     }
 
     public function index(Request $request): JsonResponse
@@ -58,6 +115,7 @@ class BatchController extends Controller
             'template' => ['required', 'array'],
             'template.elements' => ['required', 'array', 'min:1', 'max:80'],
             'template.elements.*.id' => ['required', 'string', 'max:80'],
+            'template.elements.*.name' => ['nullable', 'string', 'max:120'],
             'template.elements.*.type' => ['required', Rule::in(['text', 'barcode', 'qr', 'box'])],
             'template.elements.*.field' => ['nullable', 'string', 'max:160'],
             'template.elements.*.label' => ['nullable', 'string', 'max:160'],
@@ -133,6 +191,7 @@ class BatchController extends Controller
                     'labelTemplate' => ['nullable', 'array'],
                     'labelTemplate.elements' => ['required_with:labelTemplate', 'array', 'min:1', 'max:80'],
                     'labelTemplate.elements.*.id' => ['required_with:labelTemplate', 'string', 'max:80'],
+                    'labelTemplate.elements.*.name' => ['nullable', 'string', 'max:120'],
                     'labelTemplate.elements.*.type' => ['required_with:labelTemplate', Rule::in(['text', 'barcode', 'qr', 'box'])],
                     'labelTemplate.elements.*.field' => ['nullable', 'string', 'max:160'],
                     'labelTemplate.elements.*.label' => ['nullable', 'string', 'max:160'],
@@ -140,7 +199,8 @@ class BatchController extends Controller
                     'labelTemplate.elements.*.x' => ['required_with:labelTemplate', 'numeric', 'min:0', 'max:760'],
                     'labelTemplate.elements.*.y' => ['required_with:labelTemplate', 'numeric', 'min:0', 'max:535'],
                     'labelTemplate.elements.*.w' => ['required_with:labelTemplate', 'numeric', 'min:20', 'max:760'],
-                    'labelTemplate.elements.*.h' => ['required_with:labelTemplate', 'numeric', 'min:20', 'max:535'],
+                    // Keep small human-readable barcode captions valid when a user submits a Canva design.
+                    'labelTemplate.elements.*.h' => ['required_with:labelTemplate', 'numeric', 'min:8', 'max:535'],
                     'labelTemplate.elements.*.fontSize' => ['nullable', 'integer', 'min:8', 'max:64'],
                 ])->validate();
                 if (isset($imports[$table['id']])) throw new RuntimeException('A table was selected more than once.');

@@ -67,17 +67,32 @@ const historyMessage = ref('');
 const historyError = ref('');
 const analysis = ref(null);
 const analyzing = ref(false);
+const canvaFile = ref(null);
+const canvaFileInput = ref(null);
+const designName = ref('');
+const savedDesigns = ref([]);
+const selectedDesignId = ref('default');
+const uploadAction = ref(null);
+const samplePreviewUrl = ref('');
+const samplePreviewLoading = ref(false);
+const samplePreviewError = ref('');
+let samplePreviewRequestId = 0;
+const designUndoStack = [];
+const designRedoStack = [];
+let restoringDesignHistory = false;
 const selectedTableIds = ref([]);
 const codeTypes = ref({});
 const editorOpen = ref(false);
 const templateElements = ref([]);
 const editingTextId = ref(null);
 const canvasElement = ref(null);
+const draggingOverCanvas = ref(false);
 const qrPreviews = ref({});
 const templateSaving = ref(false);
 const templateMessage = ref('');
 const templateError = ref('');
 const draftDesignMode = ref(false);
+const canvaAuthoring = ref(false);
 const draftTemplates = ref({});
 const designTableIndex = ref(0);
 const builtInFields = [
@@ -87,8 +102,69 @@ const builtInFields = [
     ['serialCode', 'Serial code'], ['quantityCode', 'Quantity code'], ['partNumberCode', 'Part number code'], ['supplierCode', 'Supplier code'],
 ];
 const selectedTables = computed(() => (analysis.value?.tables ?? []).filter((table) => selectedTableIds.value.includes(table.id)));
-const designTables = computed(() => selectedTables.value.filter((table) => !table.legacyFormat));
+const hasUnmatchedSelectedTables = computed(() => selectedTables.value.some((table) => !table.legacyFormat && !savedDesigns.value.some((design) => design.signature === designSignature(table.headers))));
+const designTables = computed(() => selectedTables.value.filter((table) => canvaAuthoring.value || !table.legacyFormat));
 const designTable = computed(() => designTables.value[designTableIndex.value] ?? null);
+const designSignature = (headers) => [...(headers ?? [])].map((header) => String(header).trim().toLowerCase()).sort().join('|');
+function normalizeSavedDesign(design) { return { ...design, signature: designSignature(design.headers), codeTypes: design.code_types ?? design.codeTypes ?? {}, elements: design.template?.elements ?? design.elements ?? [] }; }
+async function loadSavedDesigns() {
+    try { savedDesigns.value = (await request('/api/designs')).map(normalizeSavedDesign); }
+    catch { savedDesigns.value = []; }
+}
+const matchingDesigns = computed(() => {
+    const signatures = new Set((analysis.value?.tables ?? []).map((table) => designSignature(table.headers)));
+    return savedDesigns.value.filter((design) => signatures.has(design.signature));
+});
+function designMatchesWorkbook(design) {
+    return (analysis.value?.tables ?? []).some((table) => design.signature === designSignature(table.headers));
+}
+const selectedSavedDesign = computed(() => savedDesigns.value.find((design) => design.id === selectedDesignId.value) ?? null);
+const previewSelection = computed(() => {
+    if (!analysis.value || !file.value || selectedDesignId.value === 'new') return null;
+    const tables = selectedTables.value;
+    const design = selectedDesignId.value === 'default' ? null : selectedSavedDesign.value;
+    const table = design
+        ? tables.find((item) => design.signature === designSignature(item.headers))
+        : selectedDesignId.value === 'default'
+            ? tables.find((item) => item.legacyFormat)
+            : tables.find((item) => savedDesigns.value.some((saved) => saved.signature === designSignature(item.headers)));
+    if (!table) return null;
+    const matchedDesign = design ?? savedDesigns.value.find((saved) => saved.signature === designSignature(table.headers));
+    if (!table.legacyFormat && !matchedDesign) return null;
+    return { table, design: matchedDesign ?? null };
+});
+function selectSavedDesign() {
+    if (selectedDesignId.value === 'new') { canvaFile.value = file.value; activePage.value = 'canva'; return; }
+    if (selectedDesignId.value === 'default') {
+        const table = analysis.value?.tables?.find((item) => item.legacyFormat);
+        if (!table) return;
+        selectedTableIds.value = [table.id];
+        codeTypes.value = { ...codeTypes.value, [table.id]: initialCodeTypes([table])[table.id] };
+        return;
+    }
+    const design = selectedSavedDesign.value;
+    if (!design || !analysis.value) return;
+    const table = analysis.value.tables.find((item) => design.signature === designSignature(item.headers));
+    if (!table) return;
+    selectedTableIds.value = [table.id];
+    codeTypes.value = { ...codeTypes.value, [table.id]: { ...(design.codeTypes ?? {}) } };
+    draftTemplates.value = { ...draftTemplates.value, [table.id]: { elements: structuredClone(design.elements) } };
+}
+function applyMatchingSavedDesigns() {
+    if (!analysis.value) return;
+    const templates = { ...draftTemplates.value };
+    const mappedCodeTypes = { ...codeTypes.value };
+    for (const table of selectedTables.value) {
+        if (table.legacyFormat) continue;
+        const design = savedDesigns.value.find((item) => item.signature === designSignature(table.headers));
+        if (design) {
+            templates[table.id] = { elements: structuredClone(design.elements) };
+            mappedCodeTypes[table.id] = { ...design.codeTypes };
+        }
+    }
+    draftTemplates.value = templates;
+    codeTypes.value = mappedCodeTypes;
+}
 function initialCodeTypes(tables) {
     return Object.fromEntries(tables.map((table) => [table.id, Object.fromEntries((table.codeColumns ?? []).map((column) => [column.header, column.suggestedType ?? '']))]));
 }
@@ -199,16 +275,65 @@ async function upload() {
 }
 async function analyzeWorkbook() {
     if (!file.value || analyzing.value) return;
+    canvaFile.value = file.value;
+    await analyzeCanvaWorkbook();
+}
+async function analyzeCanvaWorkbook() {
+    if (!canvaFile.value || analyzing.value) return;
     analyzing.value = true; error.value = ''; analysis.value = null; selectedTableIds.value = []; codeTypes.value = {};
-    const form = new FormData(); form.append('file', file.value);
+    file.value = canvaFile.value;
+    const form = new FormData(); form.append('file', canvaFile.value);
     try {
         analysis.value = await request('/api/analyze', { method: 'POST', body: form });
         selectRecommendedTables();
         draftTemplates.value = {};
-        notify('success', 'Analysis complete', `${analysis.value.tables.length} table(s) found. Review the selection, then click Upload and generate labels.`);
+        const firstSelected = selectedTables.value[0];
+        selectedDesignId.value = firstSelected?.legacyFormat
+            ? 'default'
+            : (savedDesigns.value.find((design) => design.signature === designSignature(firstSelected?.headers ?? []))?.id ?? 'new');
+        codeTypes.value = initialCodeTypes(analysis.value.tables.map((table) => ({
+            ...table,
+            codeColumns: (table.codeColumns ?? []).map((column) => ({ ...column, suggestedType: table.legacyFormat ? column.suggestedType : '' })),
+        })));
+        applyMatchingSavedDesigns();
+        notify('success', 'Analysis complete', `${analysis.value.tables.length} table(s) found. Choose the table for your design; assign its columns to widgets in the Canva editor.`);
     } catch (exception) { error.value = exception.message; notify('error', 'Analysis failed', exception.message); }
     finally { analyzing.value = false; }
 }
+async function loadSamplePreview(target) {
+    const requestId = ++samplePreviewRequestId;
+    samplePreviewLoading.value = false;
+    samplePreviewError.value = '';
+    if (samplePreviewUrl.value) URL.revokeObjectURL(samplePreviewUrl.value);
+    samplePreviewUrl.value = '';
+    if (!target || !file.value) return;
+
+    samplePreviewLoading.value = true;
+    const form = new FormData();
+    form.append('file', file.value);
+    form.append('table', JSON.stringify(target.table));
+    form.append('codeTypes', JSON.stringify(codeTypes.value[target.table.id] ?? target.design?.codeTypes ?? {}));
+    if (!target.table.legacyFormat) form.append('labelTemplate', JSON.stringify(draftTemplates.value[target.table.id] ?? { elements: target.design?.elements ?? [] }));
+    try {
+        const response = await fetch('/api/preview-label', {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store', body: form,
+            headers: { Accept: 'image/svg+xml, application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '' },
+        });
+        const body = await response.text();
+        if (!response.ok) {
+            let message = 'Could not render a sample label for this workbook.';
+            try { const parsed = JSON.parse(body); message = Object.values(parsed.errors ?? {})[0]?.[0] ?? parsed.message ?? message; } catch {}
+            throw new Error(message);
+        }
+        if (requestId !== samplePreviewRequestId) return;
+        samplePreviewUrl.value = URL.createObjectURL(new Blob([body], { type: 'image/svg+xml' }));
+    } catch (exception) {
+        if (requestId === samplePreviewRequestId) samplePreviewError.value = exception.message;
+    } finally {
+        if (requestId === samplePreviewRequestId) samplePreviewLoading.value = false;
+    }
+}
+watch(previewSelection, (target) => loadSamplePreview(target), { deep: true });
 function onFileChange(event) {
     error.value = '';
     success.value = null;
@@ -291,6 +416,7 @@ function makeLegacyTemplate() {
 }
 function beginInlineTextEdit(event, element) {
     if (element.field) return;
+    recordUndoSnapshot();
     editingTextId.value = element.id;
     nextTick(() => {
         const editor = canvasElement.value?.querySelector(`[data-text-widget="${element.id}"]`);
@@ -305,6 +431,35 @@ function beginInlineTextEdit(event, element) {
 }
 function updateInlineText(event, element) { element.label = event.currentTarget.textContent ?? ''; }
 function finishInlineTextEdit() { editingTextId.value = null; }
+function recordUndoSnapshot() {
+    if (!editorOpen.value || restoringDesignHistory) return;
+    designUndoStack.push(structuredClone(templateElements.value));
+    if (designUndoStack.length > 50) designUndoStack.shift();
+    designRedoStack.length = 0;
+}
+watch(activePage, async (page) => {
+    if (page !== 'upload' || !analysis.value) return;
+    await nextTick();
+    uploadAction.value?.scrollIntoView({ behavior:'smooth', block:'center' });
+});
+function restoreDesignSnapshot(target, source) {
+    if (!target.length) return;
+    restoringDesignHistory = true;
+    source.push(structuredClone(templateElements.value));
+    templateElements.value = target.pop();
+    nextTick(() => { restoringDesignHistory = false; });
+}
+function handleDesignShortcut(event) {
+    if (!editorOpen.value || !(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+        event.preventDefault();
+        restoreDesignSnapshot(event.shiftKey ? designRedoStack : designUndoStack, event.shiftKey ? designUndoStack : designRedoStack);
+    } else if (key === 'y') {
+        event.preventDefault();
+        restoreDesignSnapshot(designRedoStack, designUndoStack);
+    }
+}
 function openEditor() {
     draftDesignMode.value = false;
     const savedElements = selectedBatch.value?.label_template?.elements;
@@ -328,32 +483,65 @@ function openEditor() {
     editingTextId.value = null;
     templateMessage.value = ''; templateError.value = ''; editorOpen.value = true;
 }
-function startDesign() {
+function startDesign(authoring = false) {
+    canvaAuthoring.value = authoring;
     draftDesignMode.value = true;
     designTableIndex.value = 0;
     templateElements.value = structuredClone(draftTemplates.value[designTables.value[0]?.id]?.elements ?? []);
+    designUndoStack.length = 0; designRedoStack.length = 0;
     templateMessage.value = ''; templateError.value = ''; editorOpen.value = true;
 }
+async function startCanvaDesign() {
+    if (!designName.value.trim()) { notify('warning', 'Name your design', 'Enter a design name first.'); return; }
+    if (canvaFile.value && !analysis.value) {
+        await analyzeCanvaWorkbook();
+        if (!analysis.value) return;
+    }
+    templateError.value = '';
+    canvaAuthoring.value = true;
+    draftDesignMode.value = true;
+    designTableIndex.value = 0;
+    draftTemplates.value = {};
+    templateElements.value = [];
+    designUndoStack.length = 0; designRedoStack.length = 0;
+    startDesign(true);
+}
+async function renameCanvasWidget(event, element) {
+    event.stopPropagation();
+    const result = await Swal.fire({ title: 'Rename design item', input: 'text', inputValue: element.name || (element.field ? `${element.field} field` : element.type), showCancelButton: true, confirmButtonText: 'Save name', inputValidator: (value) => value.trim() ? undefined : 'Enter a name.' });
+    if (result.isConfirmed) { recordUndoSnapshot(); element.name = result.value.trim(); }
+}
 function addCanvasElement(type, field = '') {
+    recordUndoSnapshot();
     const label = type === 'text' && !field ? 'Text' : '';
-    templateElements.value.push({ id:`el-${Date.now()}-${Math.random().toString(16).slice(2)}`, type, field, label, x:30, y:30, w:type === 'qr' ? 120 : 220, h:type === 'qr' ? 120 : 44, fontSize:20 });
+    const isBorder = type === 'box';
+    const element = { id:`el-${Date.now()}-${Math.random().toString(16).slice(2)}`, type, field, label, x:isBorder ? 0 : 30, y:isBorder ? 0 : 30, w:isBorder ? 760 : type === 'qr' ? 120 : 220, h:isBorder ? 535 : type === 'qr' ? 120 : 44, fontSize:20 };
+    templateElements.value.push(element);
+    return element;
+}
+function startToolDrag(event, type) {
+    if (!event.dataTransfer) return;
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData('text/plain', type);
 }
 function canvasDrop(event) {
+    event.preventDefault();
+    draggingOverCanvas.value = false;
     if (!canvasElement.value) return;
+    const type = event.dataTransfer?.getData('text/plain');
+    if (!['text','barcode','qr'].includes(type)) return;
     const rect = canvasElement.value.getBoundingClientRect();
-    const x = Math.max(0, Math.min(760, (event.clientX - rect.left) * 760 / rect.width));
-    const y = Math.max(0, Math.min(535, (event.clientY - rect.top) * 535 / rect.height));
-    const type = event.dataTransfer.getData('application/ogami-type') || 'text';
-    const field = event.dataTransfer.getData('application/ogami-field') || '';
-    addCanvasElement(type, field);
-    const added = templateElements.value.at(-1);
-    added.x = Math.round(Math.min(760 - added.w, x));
-    added.y = Math.round(Math.min(535 - added.h, y));
+    const element = addCanvasElement(type);
+    const x = (event.clientX - rect.left) * 760 / rect.width;
+    const y = (event.clientY - rect.top) * 535 / rect.height;
+    element.x = Math.round(Math.max(0, Math.min(760 - element.w, x - element.w / 2)));
+    element.y = Math.round(Math.max(0, Math.min(535 - element.h, y - element.h / 2)));
 }
 let activeCanvasInteraction = null;
 function beginCanvasInteraction(event, element, mode) {
     if (event.button !== 0 || !canvasElement.value) return;
     event.preventDefault();
+    recordUndoSnapshot();
     const bounds = canvasElement.value.getBoundingClientRect();
     activeCanvasInteraction = {
         element,
@@ -393,17 +581,32 @@ function endCanvasInteraction() {
 async function saveTemplate() {
     if (draftDesignMode.value) {
         templateError.value = '';
-        if (!designTable.value || !templateElements.value.length) { templateError.value = 'Add at least one text, barcode, QR code, or border element to the canvas.'; notify('warning', 'Your canvas is empty', 'Add at least one design element before continuing.'); return; }
-        draftTemplates.value[designTable.value.id] = { elements: structuredClone(templateElements.value) };
-        if (designTableIndex.value + 1 < designTables.value.length) {
-            designTableIndex.value += 1;
-            templateElements.value = structuredClone(draftTemplates.value[designTables.value[designTableIndex.value]?.id]?.elements ?? []);
-            templateMessage.value = '';
-            return;
-        }
-        editorOpen.value = false;
-        draftDesignMode.value = false;
-        await upload();
+        if (!designName.value.trim()) { templateError.value = 'Enter a design name before saving.'; return; }
+        if (!templateElements.value.length) { templateError.value = 'Add at least one text, barcode, QR code, or border element to the canvas.'; notify('warning', 'Your canvas is empty', 'Add at least one design element before continuing.'); return; }
+        templateSaving.value = true;
+        try {
+            const tableToSave = designTable.value;
+            if (tableToSave) draftTemplates.value[tableToSave.id] = { elements: structuredClone(templateElements.value) };
+            const elementCodeTypes = Object.fromEntries(templateElements.value.filter((element) => ['barcode','qr'].includes(element.type) && element.field).map((element) => [element.field, element.type]));
+            const saved = normalizeSavedDesign(await request('/api/designs', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ name:designName.value.trim(), headers:tableToSave?.headers ?? [], codeTypes:elementCodeTypes, template:{ elements:templateElements.value } }) }));
+            savedDesigns.value = [saved, ...savedDesigns.value.filter((item) => item.id !== saved.id)];
+            if (designTableIndex.value + 1 < designTables.value.length) {
+                designTableIndex.value += 1;
+                templateElements.value = structuredClone(draftTemplates.value[designTables.value[designTableIndex.value]?.id]?.elements ?? []);
+                templateMessage.value = '';
+                return;
+            }
+            templateMessage.value = saved.headers.length ? `“${saved.name}” saved for matching Excel columns.` : `“${saved.name}” saved as a static design.`;
+            notify('success', 'Design saved', saved.headers.length ? 'It will appear in Upload when the workbook columns match exactly.' : 'This static design is saved to your account; upload a workbook to create a design linked to its columns.');
+            if (tableToSave) selectedDesignId.value = saved.id;
+            editorOpen.value = false;
+            draftDesignMode.value = false;
+            canvaAuthoring.value = false;
+            activePage.value = 'upload';
+            await nextTick();
+            uploadAction.value?.scrollIntoView({ behavior:'smooth', block:'center' });
+        } catch (exception) { templateError.value = exception.message; notify('error', 'Could not save design', exception.message); }
+        finally { templateSaving.value = false; }
         return;
     }
     if (!selectedBatch.value) return;
@@ -702,6 +905,8 @@ async function downloadBatchPdf(batch = selectedBatch.value) {
 }
 
 onMounted(async () => {
+    window.addEventListener('keydown', handleDesignShortcut);
+    await loadSavedDesigns();
     window.addEventListener('pageshow', handlePageShow);
     historyLoading.value = true;
     try { await refreshBatches(); } catch (exception) { error.value = exception.message; notify('error', 'Could not load History', exception.message); }
@@ -726,25 +931,28 @@ function handlePageShow(event) {
         .finally(() => { historyLoading.value = false; });
 }
 onBeforeUnmount(() => {
+    window.removeEventListener('keydown', handleDesignShortcut);
     window.removeEventListener('pageshow', handlePageShow);
+    samplePreviewRequestId++;
+    if (samplePreviewUrl.value) URL.revokeObjectURL(samplePreviewUrl.value);
     endCanvasInteraction();
 });
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-100 text-slate-900" @dragover.prevent @drop.prevent="editorOpen ? canvasDrop($event) : null">
+  <div class="min-h-screen bg-slate-100 text-slate-900">
     <header class="sticky top-0 z-10 border-b border-slate-200 bg-white">
       <div class="mx-auto flex h-16 max-w-7xl items-center gap-9 px-5">
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap text-lg font-extrabold"><img :src="'/ogami-mark.svg'" alt="" class="h-9 w-9"/><span>OGAMI <span class="text-blue-600">LABEL STUDIO</span></span></div>
         <nav class="flex h-full gap-2">
-          <button v-for="page in ['upload','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page }}</button>
+          <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button>
         </nav>
         <div class="ml-auto flex items-center gap-3 text-xs text-slate-500"><span v-if="desktopMode" class="rounded-full bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">Offline · saved on this device</span><template v-else><a v-if="desktopInstallerUrl" :href="desktopInstallerUrl" download target="_blank" rel="noopener noreferrer" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-indigo-800 hover:bg-indigo-100">Download desktop app</a><button v-else type="button" disabled title="Set the desktop installer download URL to publish this download." class="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-400">Desktop app · preparing</button><span>{{ userName }}</span><button @click="logout" class="rounded-lg border border-slate-300 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">Sign out</button></template></div>
       </div>
     </header>
     <main class="mx-auto max-w-7xl px-5 py-8">
       <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div><h1 class="text-3xl font-bold">{{ {upload:'Upload Excel',history:'Upload history'}[activePage] }}</h1><p class="mt-1 text-sm text-slate-500">Each selected table gets its own history folder and label canvas; every data row gets a label.</p></div>
+        <div><h1 class="text-3xl font-bold">{{ {upload:'Upload Excel',canva:'Canva Design',history:'Upload history'}[activePage] }}</h1><p class="mt-1 text-sm text-slate-500">{{ activePage==='canva' ? 'Analyze your workbook, map code columns, then create a reusable label layout.' : 'Each selected table gets its own history folder and label canvas; every data row gets a label.' }}</p></div>
         <input v-model="query" class="w-80 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Search Excel, serial, part no…" />
       </div>
       <div v-if="error" role="alert" class="mb-5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -780,29 +988,57 @@ onBeforeUnmount(() => {
             </label>
           </div>
           <button v-if="file && !analysis" :disabled="analyzing" @click="analyzeWorkbook" class="mt-4 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2.5 font-semibold text-blue-800 disabled:opacity-50">{{ analyzing ? 'Analyzing workbook…' : 'Upload & analyze Excel' }}</button>
-          <div v-if="analysis" class="mt-4 space-y-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-            <div class="flex flex-wrap items-center gap-2"><div class="mr-auto"><h3 class="font-bold">Workbook analysis</h3><p class="mt-1 text-sm text-slate-600">Found {{ analysis.sheets.length }} worksheet(s) with label data and {{ analysis.tables.length }} label table(s). Analysis only previews the workbook; labels are generated after you click Upload. Other formats open a blank design canvas for each selected table.</p></div><button @click="selectAllTables" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold">Select all</button><button @click="selectNoTables" class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold">Clear</button></div>
-            <p v-if="!analysis.tables.length" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">No table with a header and data rows was detected. Check that the table has column names in its first row.</p>
-            <div v-else class="max-h-[520px] space-y-3 overflow-auto pr-1">
-              <article v-for="table in analysis.tables" :key="table.id" class="rounded-xl border bg-white p-3" :class="selectedTableIds.includes(table.id)?'border-blue-400 ring-1 ring-blue-200':'border-slate-200'">
-                <label class="flex cursor-pointer items-start gap-3"><input v-model="selectedTableIds" type="checkbox" :value="table.id" class="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600"><span class="min-w-0 flex-1"><b class="block">{{ table.sheetName }} · {{ table.tableName }}</b><small class="block text-slate-500">{{ table.completeRowCount ?? table.rowCount }} complete label rows<span v-if="table.skippedRowCount"> · {{ table.skippedRowCount }} incomplete {{ table.skippedRowCount === 1 ? 'row' : 'rows' }} will be skipped</span> · header row {{ table.headerRow }} · {{ table.headers.join(' · ') }}</small><small v-if="table.skippedRowCount" class="mt-1 block text-amber-700">Rows missing required Ogami fields are skipped; later complete rows will still be labeled.</small><small v-if="table.selectionNote" class="mt-1 block text-amber-700">{{ table.selectionNote }}</small></span></label>
-                <details class="ml-7 mt-2"><summary class="cursor-pointer text-xs font-medium text-blue-700">Preview detected rows</summary><div class="mt-2 overflow-x-auto rounded border border-slate-200"><table class="min-w-full text-left text-xs"><thead class="bg-slate-100"><tr><th v-for="(header,index) in table.headers" :key="index" class="whitespace-nowrap px-2 py-1.5">{{ header }}</th></tr></thead><tbody><tr v-for="(row,index) in table.sample" :key="index"><td v-for="(value,col) in row" :key="col" class="max-w-40 truncate border-t border-slate-100 px-2 py-1.5">{{ value }}</td></tr></tbody></table></div></details>
-                <div v-if="selectedTableIds.includes(table.id)&&table.codeColumns.length" class="ml-7 mt-3 space-y-2 rounded-lg bg-slate-50 p-3"><div><b class="text-xs">How should these codes appear on this canvas?</b><p class="text-xs text-slate-500">Your choice applies to this table only.</p></div><label v-for="column in table.codeColumns" :key="column.header" class="flex flex-wrap items-center justify-between gap-2 text-xs"><span>{{ column.header }} <small v-if="column.suggestedType" class="text-slate-500">· suggested {{ column.suggestedType === 'qr' ? 'QR code' : 'barcode' }}</small></span><select v-model="codeTypes[table.id][column.header]" class="rounded-lg border border-slate-300 bg-white px-2 py-1.5"><option value="">Choose…</option><option value="barcode">Barcode</option><option value="qr">QR code</option><option value="text">Text only</option><option value="ignore">Do not show</option></select></label></div>
-                <p v-if="selectedTableIds.includes(table.id)" class="ml-7 mt-2 text-xs text-slate-500">All columns can be added as variables on this table’s canvas.</p>
-              </article>
-            </div>
+          <div class="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4">
+            <label class="block text-sm font-semibold">Label design</label>
+            <select v-model="selectedDesignId" class="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2" @change="selectSavedDesign"><option value="default" :disabled="analysis && !analysis.tables.some(table=>table.legacyFormat)">Default · Ogami standard (locked)</option><option v-for="design in savedDesigns" :key="design.id" :value="design.id" :disabled="analysis && !designMatchesWorkbook(design)">{{ design.name }}{{ analysis && !designMatchesWorkbook(design) ? ' · does not match this workbook' : ' · saved design' }}</option><option value="new">+ Create a new Canva design</option></select>
+            <p v-if="analysis && selectedDesignId==='default'" class="mt-2 text-xs text-slate-600">Ogami standard format matched. This built-in design is read-only.</p>
+            <p v-else-if="analysis && selectedSavedDesign" class="mt-2 text-xs text-emerald-700">{{ selectedSavedDesign.name }} matches the workbook’s column headers.</p>
+            <p v-else-if="analysis && selectedDesignId==='new'" class="mt-2 text-xs text-amber-700">No saved design matches these headers. Create a matching design in Canva Design.</p>
           </div>
           <label class="mt-4 block text-sm font-medium">Workbook / folder name<input v-model="batchName" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="Excel 1" /></label>
-          <button v-if="analysis && selectedTables.some((table)=>!table.legacyFormat)" :disabled="!file||!selectedTables.length||selectedTables.some((table)=>table.codeColumns.some((column)=>!codeTypes[table.id]?.[column.header]))||loading" @click="startDesign" class="mt-4 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
-            {{ loading?'Preparing…':'Edit label design' }}
+          <button v-if="analysis && selectedDesignId==='new' || (analysis && hasUnmatchedSelectedTables)" ref="uploadAction" :disabled="!file||!selectedTables.length||loading" @click="canvaFile=file; activePage='canva'" class="mt-4 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+            Create matching label design
           </button>
-          <button v-else-if="analysis && selectedTables.length" :disabled="!file||!selectedTables.length||selectedTables.some((table)=>table.codeColumns.some((column)=>!codeTypes[table.id]?.[column.header]))||loading" @click="upload" class="mt-4 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+          <button v-else-if="analysis && selectedTables.length" ref="uploadAction" :disabled="!file||!selectedTables.length||loading" @click="applyMatchingSavedDesigns();upload()" class="mt-4 flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
             <span v-if="loading" class="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white"></span>
             {{ loading?'Uploading and generating labels…':'Upload and generate labels' }}
           </button>
           <p v-if="loading" role="status" class="mt-3 text-sm text-blue-700">Uploading and validating your file. Keep this page open; confirmation will appear once it has been saved.</p>
         </article>
-        <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"><h2 class="text-lg font-bold">Upload → Design → Records</h2><p class="mt-3 text-sm leading-6 text-slate-600">Analyzing a workbook never creates records. For the familiar Ogami format, review the table and click Upload and generate labels to use the original label layout. For a different format, choose which detected tables to use, select barcode or QR for code columns, then build a label from a blank canvas. Each selected table gets its own design.</p><p class="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">Nothing is generated as a sample design. Add only the text, fields, barcodes, QR codes, and borders you want.</p></article>
+        <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 class="text-lg font-bold">Sample label</h2>
+          <p v-if="previewSelection" class="mt-1 text-xs text-emerald-700">{{ previewSelection.design?.name ?? 'Ogami standard layout' }} · {{ previewSelection.table.sheetName }} · first detected row</p>
+          <div v-if="samplePreviewLoading" role="status" class="mt-4 grid aspect-[760/535] place-items-center rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-600"><span class="flex items-center gap-3"><span class="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" aria-hidden="true"></span>Preparing sample label…</span></div>
+          <img v-else-if="samplePreviewUrl" :src="samplePreviewUrl" class="mt-4 block w-full rounded-lg border border-slate-200 bg-white" alt="Sample label rendered from the first detected workbook row" />
+          <p v-else-if="samplePreviewError" role="alert" class="mt-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-800">{{ samplePreviewError }}</p>
+          <p v-else class="mt-4 rounded-lg bg-slate-50 p-4 text-sm text-slate-600">Choose a workbook and analyze it in Canva Design. A label sample appears here only when a saved design matches its columns or it matches the Ogami layout.</p>
+          <button type="button" @click="canvaFile=file; activePage='canva'" class="mt-4 rounded-lg border border-indigo-200 px-4 py-2 text-sm font-semibold text-indigo-800">+ Create Canva design</button>
+        </article>
+      </section>
+
+      <section v-if="activePage==='canva'" class="mx-auto max-w-4xl space-y-5">
+        <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 class="text-lg font-bold">Create a reusable label design</h2>
+          <label class="mt-4 block text-sm font-medium">Design name<input v-model="designName" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" placeholder="e.g. Ogami Access Label" /></label>
+          <div class="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4"><input ref="canvaFileInput" type="file" accept=".xlsx,.xlsm,.xls,.csv" class="block max-w-full text-sm" @change="canvaFile=$event.target.files?.[0]??null; analysis=null; selectedTableIds=[]; codeTypes={}"/><span class="text-xs text-slate-500">{{ canvaFile?.name ?? 'Excel file is optional' }}</span><button @click="analyzeCanvaWorkbook" :disabled="!canvaFile||analyzing" class="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 disabled:opacity-50">{{ analyzing?'Analyzing…':'Analyze workbook' }}</button></div>
+          <p class="mt-3 text-sm text-slate-500">Excel is optional. Create the design to open Canva directly, then drag Text, Barcode, or QR Code elements onto the canvas and assign an Excel column in Design elements.</p>
+          <button @click="startCanvaDesign" :disabled="analyzing||!designName.trim()" class="mt-4 rounded-lg bg-blue-600 px-5 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{{ analyzing ? 'Preparing design…' : 'Create Design' }}</button>
+          <div v-if="analysis" class="mt-5 space-y-3">
+            <h3 class="font-semibold">{{ analysis.tables.length }} detected table(s) · choose which one this design uses</h3>
+            <article v-for="table in analysis.tables" :key="table.id" class="rounded-xl border p-4" :class="selectedTableIds.includes(table.id)?'border-blue-400 bg-blue-50/40':'border-slate-200'"><label class="flex items-start gap-3"><input v-model="selectedTableIds" type="checkbox" :value="table.id" class="mt-1"><span><b>{{ table.sheetName }} · {{ table.tableName }}</b><small class="mt-1 block text-slate-500">Excel columns available on Canva: {{ table.headers.join(' · ') }}</small></span></label><details class="ml-7 mt-2"><summary class="cursor-pointer text-xs text-blue-700">Preview sample data</summary><div class="mt-2 overflow-x-auto"><table class="min-w-full text-left text-xs"><thead><tr><th v-for="(header,index) in table.headers" :key="index" class="border border-slate-200 px-2 py-1">{{ header }}</th></tr></thead><tbody><tr v-for="(row,index) in table.sample" :key="index"><td v-for="(value,column) in row" :key="column" class="max-w-36 truncate border border-slate-200 px-2 py-1">{{ value }}</td></tr></tbody></table></div></details></article>
+            <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Field names are the Excel headers exactly as detected. A saved design appears in Upload only when the incoming table has the same set of headers. Each table gets a separate canvas.</p>
+          </div>
+          <div v-if="analysis" class="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <h3 class="font-bold">Expected label sample</h3>
+            <p v-if="previewSelection" class="mt-1 text-xs text-emerald-700">{{ previewSelection.design?.name ?? 'Ogami standard layout' }} · {{ previewSelection.table.sheetName }} · first detected row</p>
+            <div v-if="samplePreviewLoading" role="status" class="mt-3 grid aspect-[760/535] place-items-center rounded-lg bg-white text-sm text-slate-600"><span class="flex items-center gap-3"><span class="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" aria-hidden="true"></span>Preparing label sample…</span></div>
+            <img v-else-if="samplePreviewUrl" :src="samplePreviewUrl" class="mt-3 block w-full rounded-lg border border-slate-200 bg-white" alt="Expected label rendered from the first detected workbook row" />
+            <p v-else-if="samplePreviewError" role="alert" class="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{{ samplePreviewError }}</p>
+            <p v-else class="mt-3 rounded-lg bg-white p-3 text-sm text-slate-600">No saved label matches these exact headers yet. Create a design to preview this workbook.</p>
+            <button v-if="previewSelection" @click="activePage='upload'" class="mt-3 rounded-lg bg-blue-600 px-4 py-2.5 font-semibold text-white">Continue with this design</button>
+          </div>
+        </article>
+        <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"><h2 class="font-bold">Saved designs</h2><ul class="mt-3 space-y-2"><li class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm"><span><b>Default · Ogami standard</b><small class="mt-1 block text-slate-500">Built-in original label layout · available for matching Ogami workbooks</small></span><span class="rounded-full bg-slate-200 px-2 py-1 text-xs font-semibold text-slate-600">Locked</span></li><li v-for="design in savedDesigns" :key="design.id" class="flex items-center justify-between rounded-lg bg-slate-50 p-3 text-sm"><span><b>{{ design.name }}</b><small class="mt-1 block text-slate-500">{{ design.headers.length ? design.headers.join(' · ') : 'Static design · no Excel columns' }}</small></span><button @click="request(`/api/designs/${design.id}`,{method:'DELETE'}).then(()=>savedDesigns=savedDesigns.filter(item=>item.id!==design.id)).catch(e=>notify('error','Could not delete design',e.message))" class="text-red-700">Delete</button></li></ul><p class="mt-3 text-xs text-slate-500">Your designs are saved to your account and available across your signed-in devices. Designs made without Excel columns are static and will not auto-match uploaded workbooks. The built-in Default design is read-only.</p></article>
       </section>
 
       <section v-if="activePage==='history'" class="space-y-4">
@@ -830,7 +1066,7 @@ onBeforeUnmount(() => {
         </article>
         <article class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <template v-if="selectedRecord">
-            <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><span class="text-sm text-slate-500">{{ selectedBatch?.name }} / Row {{ selectedRecord.row_number }} · {{ recordIndex+1}} of {{ records.length }}</span><div class="flex flex-wrap gap-2"><button @click="moveRecord(-1)" :disabled="recordIndex<=0||downloading||pdfDownloading||loadingRecordId!==null" class="rounded-lg bg-slate-100 px-3 py-2 disabled:opacity-40">‹ Previous</button><button @click="moveRecord(1)" :disabled="recordIndex>=records.length-1||downloading||pdfDownloading||loadingRecordId!==null" class="rounded-lg bg-slate-100 px-3 py-2 disabled:opacity-40">Next ›</button><button @click="openEditor" :disabled="pdfDownloading||loadingRecordId!==null" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50">Edit design</button><button @click="printLabel" :disabled="pdfDownloading" class="rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">Print label</button><button @click="downloadLabel(selectedRecord)" :disabled="downloading||pdfDownloading||labelImageLoading||labelImageFailed" class="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-white disabled:opacity-50"><span v-if="downloading" class="h-4 w-4 animate-spin rounded-full border-2 border-blue-200 border-t-white" aria-hidden="true"></span>{{ downloading ? 'Preparing PNG…' : 'Download PNG' }}</button></div></div>
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-3"><span class="text-sm text-slate-500">{{ selectedBatch?.name }} / Row {{ selectedRecord.row_number }} · {{ recordIndex+1}} of {{ records.length }}</span><div class="flex flex-wrap gap-2"><button @click="moveRecord(-1)" :disabled="recordIndex<=0||downloading||pdfDownloading||loadingRecordId!==null" class="rounded-lg bg-slate-100 px-3 py-2 disabled:opacity-40">‹ Previous</button><button @click="moveRecord(1)" :disabled="recordIndex>=records.length-1||downloading||pdfDownloading||loadingRecordId!==null" class="rounded-lg bg-slate-100 px-3 py-2 disabled:opacity-40">Next ›</button><button @click="openEditor" :disabled="!selectedBatch?.label_template?.elements?.length||pdfDownloading||loadingRecordId!==null" :title="selectedBatch?.label_template?.elements?.length ? 'Edit this saved design' : 'The built-in Default design is locked'" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50">{{ selectedBatch?.label_template?.elements?.length ? 'Edit design' : 'Default design · locked' }}</button><button @click="printLabel" :disabled="pdfDownloading" class="rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50">Print label</button><button @click="downloadLabel(selectedRecord)" :disabled="downloading||pdfDownloading||labelImageLoading||labelImageFailed" class="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-white disabled:opacity-50"><span v-if="downloading" class="h-4 w-4 animate-spin rounded-full border-2 border-blue-200 border-t-white" aria-hidden="true"></span>{{ downloading ? 'Preparing PNG…' : 'Download PNG' }}</button></div></div>
             <p class="mb-2 text-xs text-slate-500">Label preview · Row {{ selectedRecord.row_number }} · Serial no. {{ selectedRecord.serial_no }}</p>
             <div class="relative mx-auto min-h-[180px] w-full max-w-[900px]" aria-live="polite">
               <div v-if="labelImageLoading" class="absolute inset-0 z-10 grid min-h-[180px] place-items-center rounded-lg border border-slate-200 bg-white/90 text-sm text-slate-600"><span class="flex items-center gap-3"><span class="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" aria-hidden="true"></span>Loading label image…</span></div>
@@ -860,25 +1096,21 @@ onBeforeUnmount(() => {
       </section>
     </div>
     <div v-if="editorOpen" class="fixed inset-0 z-40 flex flex-col bg-slate-100" role="dialog" aria-modal="true" aria-label="Label design editor">
-      <header class="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-5 py-3"><div class="mr-auto"><b class="text-lg">{{ draftDesignMode ? `Design ${designTableIndex + 1} of ${designTables.length} · ${designTable?.sheetName} / ${designTable?.tableName}` : 'Label design editor' }}</b><p class="text-xs text-slate-500">{{ draftDesignMode ? 'Start with a blank canvas. Add and arrange the fields, barcodes, QR codes, and borders you want.' : 'Double-click static text on the canvas to edit it. Drag items to move or resize them.' }}</p></div><span v-if="templateMessage" class="text-sm text-emerald-700">{{ templateMessage }}</span><span v-if="templateError" class="text-sm text-red-700">{{ templateError }}</span><button @click="saveTemplate" :disabled="templateSaving" class="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">{{ templateSaving ? 'Saving…' : (draftDesignMode ? (designTableIndex + 1 < designTables.length ? 'Save design & next table' : 'Create records') : 'Save design') }}</button><button @click="editorOpen=false; draftDesignMode=false" class="rounded-lg border border-slate-300 px-4 py-2">{{ draftDesignMode ? 'Cancel' : 'Close' }}</button></header>
+      <header class="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-5 py-3"><div class="mr-auto"><b class="text-lg">{{ draftDesignMode ? (designTable ? `Design ${designTableIndex + 1} of ${designTables.length} · ${designTable.sheetName} / ${designTable.tableName}` : `Blank design · ${designName}`) : 'Label design editor' }}</b><p class="text-xs text-slate-500">{{ draftDesignMode ? 'Start with a blank canvas. Add and arrange the fields, barcodes, QR codes, and borders you want.' : 'Double-click static text on the canvas to edit it. Drag items to move or resize them.' }}</p></div><span v-if="templateMessage" class="text-sm text-emerald-700">{{ templateMessage }}</span><span v-if="templateError" class="text-sm text-red-700">{{ templateError }}</span><button @click="saveTemplate" :disabled="templateSaving" class="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">{{ templateSaving ? 'Saving…' : (draftDesignMode ? (designTableIndex + 1 < designTables.length ? 'Save design & next table' : 'Save design') : 'Save design') }}</button><button @click="editorOpen=false; draftDesignMode=false" class="rounded-lg border border-slate-300 px-4 py-2">{{ draftDesignMode ? 'Cancel' : 'Close' }}</button></header>
       <div class="grid min-h-0 flex-1 lg:grid-cols-[270px_minmax(0,1fr)_300px]">
         <aside class="overflow-auto border-r border-slate-200 bg-white p-4">
-          <h3 class="mb-2 font-bold">Fields</h3>
-          <p class="mb-4 text-xs leading-5 text-slate-500"><b>Text</b> prints readable characters. <b>QR code</b> creates a scannable square image containing the selected field’s value.</p>
+          <h3 class="mb-2 font-bold">Elements</h3>
+          <p class="mb-4 text-xs leading-5 text-slate-500">Drag an item onto the canvas, then choose its Excel column in Design elements.</p>
           <div class="space-y-2">
-            <div v-for="[field,label] in availableFields" :key="field" class="rounded-lg border border-slate-200 p-2">
-              <button draggable="true" @dragstart="(event)=>{event.dataTransfer.setData('application/ogami-type','text');event.dataTransfer.setData('application/ogami-field',field)}" @click="addCanvasElement('text',field)" class="block w-full cursor-grab text-left text-sm hover:text-blue-700">Add readable text <small class="block truncate text-slate-500">{{ label }}</small></button>
-              <div class="mt-2 flex gap-3 text-xs"><button @click="addCanvasElement('barcode',field)" class="font-medium text-blue-700 underline">Add barcode</button><button @click="addCanvasElement('qr',field)" class="font-medium text-blue-700 underline">Add scannable QR</button></div>
-            </div>
+            <button v-for="tool in [{type:'text',label:'Text',icon:'T'}, {type:'barcode',label:'Barcode',icon:'▥'}, {type:'qr',label:'QR Code',icon:'▦'}]" :key="tool.type" draggable="true" @dragstart="startToolDrag($event,tool.type)" @click="addCanvasElement(tool.type)" class="flex w-full cursor-grab items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-left font-semibold shadow-sm transition hover:border-blue-400 hover:bg-blue-50 active:cursor-grabbing"><span class="grid h-9 w-9 place-items-center rounded-md bg-blue-50 text-lg text-blue-700">{{ tool.icon }}</span>{{ tool.label }}<span class="ml-auto text-xs font-normal text-slate-400">Drag or click</span></button>
           </div>
-          <button @click="addCanvasElement('text')" class="mt-5 w-full rounded-lg bg-slate-100 p-2 text-sm font-semibold">+ Add static text</button>
-          <button @click="addCanvasElement('box')" class="mt-2 w-full rounded-lg border border-slate-200 p-2 text-sm font-semibold">+ Add border</button>
+          <button @click="addCanvasElement('box')" class="mt-4 w-full rounded-lg border border-dashed border-slate-300 p-2 text-sm font-semibold text-slate-700 hover:border-blue-400">+ Add page border</button>
         </aside>
-        <section class="flex min-w-0 items-center justify-center overflow-auto p-5 lg:p-10" @dragover.prevent @drop.prevent="canvasDrop($event)">
-          <div ref="canvasElement" class="relative aspect-[760/535] w-full max-w-[1100px] shrink-0 overflow-hidden bg-white shadow-xl ring-1 ring-slate-300" @dragover.prevent @drop.prevent.stop="canvasDrop($event)">
+        <section class="flex min-w-0 items-center justify-center overflow-auto p-5 lg:p-10" @dragover.prevent @dragenter.prevent="draggingOverCanvas=true" @dragleave="draggingOverCanvas=false" @drop="canvasDrop($event)">
+          <div ref="canvasElement" class="relative aspect-[760/535] w-full max-w-[1100px] shrink-0 overflow-hidden bg-white shadow-xl ring-1" :class="draggingOverCanvas?'ring-4 ring-blue-500':'ring-slate-300'" @dragover.prevent @dragenter.prevent="draggingOverCanvas=true" @drop.prevent.stop="canvasDrop($event)">
             <div class="pointer-events-none absolute inset-0 border-2 border-dashed border-slate-300"></div>
-            <div v-for="element in templateElements" :key="element.id" @pointerdown="beginCanvasInteraction($event,element,'move')" class="absolute cursor-move select-none overflow-hidden border border-dashed border-blue-300/80 px-1 text-slate-900 hover:border-blue-600" :class="element.type==='box'?'bg-transparent':'bg-white/30'" :style="{left:`${element.x/760*100}%`,top:`${element.y/535*100}%`,width:`${element.w/760*100}%`,height:`${element.h/535*100}%`,fontSize:`${element.fontSize||20}px`}">
-              <span v-if="element.type==='box'" class="pointer-events-none block h-full w-full border border-slate-800"></span>
+            <div v-for="element in templateElements" :key="element.id" @pointerdown="beginCanvasInteraction($event,element,'move')" @dblclick="renameCanvasWidget($event,element)" class="absolute cursor-move select-none overflow-hidden text-slate-900" :class="element.type==='box'?'border-2 border-black bg-transparent':'border border-dashed border-blue-300/80 bg-white/30 px-1 hover:border-blue-600'" :style="{left:`${element.x/760*100}%`,top:`${element.y/535*100}%`,width:`${element.w/760*100}%`,height:`${element.h/535*100}%`,fontSize:`${element.fontSize||20}px`}">
+              <span v-if="element.type==='box'" class="pointer-events-none block h-full w-full"></span>
               <span v-else-if="element.type==='qr'" class="flex h-full w-full items-center justify-center bg-white p-1"><img v-if="qrPreviews[element.id]" :src="qrPreviews[element.id]" class="pointer-events-none block h-full w-full object-contain" alt="Scannable QR code preview"><span v-else class="px-2 text-center text-xs text-slate-500">{{ elementValue(element) ? 'QR preview unavailable for this value' : 'No value in the preview row' }}</span></span>
               <span v-else-if="element.type==='barcode'" class="pointer-events-none grid h-full place-items-center bg-white text-3xl tracking-widest">▥ ▥ ▥</span>
               <span v-else-if="element.field" class="pointer-events-none block truncate" :style="{textAlign:element.align||'left'}">{{ elementValue(element) || `[${element.field}]` }}</span>
@@ -892,13 +1124,14 @@ onBeforeUnmount(() => {
           <p class="mt-1 text-xs text-slate-500">Drag an item to move it. Drag its bottom-right corner to resize it; no measurement guesswork needed.</p>
           <div class="mt-4 space-y-3">
             <div v-for="element in templateElements" :key="element.id" class="rounded-xl border border-slate-200 p-3">
-              <div class="mb-2 flex items-center justify-between"><b class="text-sm">{{ element.type==='text' ? 'Readable text' : element.type==='qr' ? 'Scannable QR code' : element.type==='box' ? 'Resizable border' : 'Barcode' }}</b><button @click="templateElements=templateElements.filter(item=>item.id!==element.id)" class="text-xs text-red-600">Remove</button></div>
+              <div class="mb-2 flex items-center justify-between"><b class="text-sm">{{ element.name || (element.type==='text' ? 'Readable text' : element.type==='qr' ? 'Scannable QR code' : element.type==='box' ? 'Resizable border' : 'Barcode') }}</b><button @click="recordUndoSnapshot();templateElements=templateElements.filter(item=>item.id!==element.id)" class="text-xs text-red-600">Remove</button></div>
+              <button @click="renameCanvasWidget($event,element)" class="mb-2 text-xs text-blue-700 underline">Rename this item</button>
               <small v-if="element.type==='qr'" class="mb-2 block text-xs text-slate-500">QR image encodes the value from the selected Excel column.</small>
               <small v-else-if="element.type==='text'&&element.field" class="mb-2 block text-xs text-slate-500">Prints the value as readable text.</small>
-              <select v-if="(element.type==='qr'||element.type==='barcode'||(element.type==='text'&&element.field))" v-model="element.field" class="mb-2 w-full rounded border border-slate-300 px-2 py-1 text-xs"><option v-for="[field,label] in availableFields" :key="field" :value="field">{{ label }}</option></select>
-              <label v-if="element.type==='text'" class="mb-2 block text-xs text-slate-500">Text alignment<select v-model="element.align" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
-              <div class="grid grid-cols-2 gap-2"><label v-for="key in ['x','y','w','h']" :key="key" class="text-xs capitalize text-slate-500">{{ key }}<input v-model.number="element[key]" type="number" min="0" :max="key==='w'?760-element.x:key==='h'?535-element.y:key==='x'?760-element.w:535-element.h" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm"></label></div>
-              <label v-if="element.type==='text'" class="mt-2 block text-xs text-slate-500">Font size<input v-model.number="element.fontSize" type="number" min="8" max="64" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm"></label>
+              <label v-if="element.type==='qr'||element.type==='barcode'||element.type==='text'" class="mb-2 block text-xs text-slate-600">{{ element.type==='text' ? 'Text field / Excel column (optional)' : 'Excel code column' }}<select v-model="element.field" @focus="recordUndoSnapshot" class="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-2 text-xs"><option value="">{{ element.type==='text' ? 'Static text' : 'Choose column…' }}</option><option v-for="[field,label] in availableFields" :key="field" :value="field">{{ label }}</option></select><small v-if="element.type==='text'&&!availableFields.length" class="mt-1 block text-slate-500">Upload and analyze an Excel file to choose a header such as MFG DAT.</small></label>
+              <label v-if="element.type==='text'" class="mb-2 block text-xs text-slate-500">Text alignment<select v-model="element.align" @focus="recordUndoSnapshot" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-xs"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+              <div class="grid grid-cols-2 gap-2"><label v-for="key in ['x','y','w','h']" :key="key" class="text-xs capitalize text-slate-500">{{ key }}<input v-model.number="element[key]" @focus="recordUndoSnapshot" type="number" min="0" :max="key==='w'?760-element.x:key==='h'?535-element.y:key==='x'?760-element.w:535-element.h" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm"></label></div>
+              <label v-if="element.type==='text'" class="mt-2 block text-xs text-slate-500">Font size<input v-model.number="element.fontSize" @focus="recordUndoSnapshot" type="number" min="8" max="64" class="mt-1 w-full rounded border border-slate-300 px-2 py-1 text-sm"></label>
             </div>
           </div>
           <p v-if="!templateElements.length" class="mt-4 text-sm text-slate-500">Your canvas is blank. Add an Excel field or a border to start.</p>

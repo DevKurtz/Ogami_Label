@@ -30,7 +30,7 @@
                     <label for="password" class="mb-1.5 block text-sm font-semibold text-slate-700">Password</label>
                     <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024" class="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" placeholder="Your password">
                 </div>
-                <button type="submit" class="w-full rounded-lg bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2">Sign in</button>
+                <button type="submit" style="background-color:#1d4ed8;color:#fff" class="w-full rounded-lg px-4 py-3 text-sm font-semibold shadow-sm hover:brightness-90 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2">Sign in</button>
             </form>
 
             <p class="mt-6 text-xs leading-5 text-slate-500">Access is limited to accounts set up by an Ogami administrator. Each account can view and delete only the workbooks it uploaded.</p>

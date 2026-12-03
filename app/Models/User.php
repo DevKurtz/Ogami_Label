@@ -54,4 +54,9 @@ class User extends Authenticatable
     {
         return $this->hasMany(WorkbookBatch::class);
     }
+
+    public function labelDesigns(): HasMany
+    {
+        return $this->hasMany(LabelDesign::class);
+    }
 }

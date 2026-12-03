@@ -14,3 +14,10 @@ storage/logs/*.log
 public/hot
 public/storage
 public/build
+desktop
+desktop-release
+release
+tmp
+tutorial-assets
+docs
+Ogami-Label-Studio-Tutorial.gif
