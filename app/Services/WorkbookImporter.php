@@ -273,6 +273,7 @@ class WorkbookImporter
                 }
             }
             unset($extra);
+            $row['qrCode'] = QrPayloadFormatter::format((string) ($row['qrCode'] ?? ''), $row);
             $row['customFields'] = $extras;
             if (!count(array_filter(array_slice($row, 0, count(self::FIELDS)), fn ($value) => $value !== '')) && !$extras) {
                 continue;

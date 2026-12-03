@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\LabelRecord;
 use App\Models\WorkbookBatch;
 use App\Services\MfgDateFormatter;
+use App\Services\QrPayloadFormatter;
 use Endroid\QrCode\Encoding\Encoding;
 use Endroid\QrCode\ErrorCorrectionLevel;
 use Endroid\QrCode\QrCode;
@@ -64,6 +65,7 @@ class LabelController extends Controller
                 if (trim($candidate) !== '') { $qrValue = $candidate; break; }
             }
         }
+        $qrValue = QrPayloadFormatter::format($qrValue, $data);
         $renderQr = function (string $value, float $x, float $y, float $width, float $height, int $margin = 2) use ($record): string {
             if (trim($value) === '') return '';
             try {
