@@ -194,12 +194,58 @@ const errorSummary = computed(() => {
         : (errorLines.value[0] ?? 'Please review the workbook and try again.');
 });
 
-const visibleBatches = computed(() => batches.value.filter((batch) => {
-    const term = query.value.trim().toLowerCase();
-    if (!term) return true;
-    return batch.name.toLowerCase().includes(term) || batch.original_filename.toLowerCase().includes(term)
-        || batch.records?.some((record) => JSON.stringify(record.data).toLowerCase().includes(term));
-}));
+const normalizeHistorySearch = (value) => String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+const historyTimeZone = 'Asia/Manila';
+const formatBatchDate = (value) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Date unavailable';
+    const formatted = new Intl.DateTimeFormat('en-US', {
+        timeZone: historyTimeZone, month: 'short', day: 'numeric', year: 'numeric',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+    }).format(date);
+    return `${formatted} · Philippine Time`;
+};
+const batchDateSearchValues = (value) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return [];
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+        timeZone: historyTimeZone, month: 'numeric', day: 'numeric', year: 'numeric',
+    }).formatToParts(date).map(({ type, value: partValue }) => [type, partValue]));
+    const month = Number(parts.month);
+    const day = Number(parts.day);
+    const year = Number(parts.year);
+    const shortYear = String(year).slice(-2);
+    const monthName = new Intl.DateTimeFormat('en-US', { timeZone: historyTimeZone, month: 'long' }).format(date);
+    const shortMonthName = new Intl.DateTimeFormat('en-US', { timeZone: historyTimeZone, month: 'short' }).format(date);
+    const pad = (number) => String(number).padStart(2, '0');
+    return [
+        `${monthName} ${day}, ${year}`, `${shortMonthName} ${day}, ${year}`,
+        `${month}/${day}/${year}`, `${pad(month)}/${pad(day)}/${year}`,
+        `${month}/${day}/${shortYear}`, `${pad(month)}/${pad(day)}/${shortYear}`,
+        `${year}-${pad(month)}-${pad(day)}`, `${day} ${monthName} ${year}`,
+    ].map(normalizeHistorySearch);
+};
+const visibleBatches = computed(() => {
+    const term = query.value.trim();
+    if (!term) return batches.value;
+    const normalizedTerm = normalizeHistorySearch(term);
+    const lowerTerm = term.toLocaleLowerCase();
+    return batches.value.filter((batch) => {
+        const name = String(batch.name ?? '');
+        const filename = String(batch.original_filename ?? '');
+        return name.toLocaleLowerCase().includes(lowerTerm)
+            || filename.toLocaleLowerCase().includes(lowerTerm)
+            || (normalizedTerm !== '' && (
+                normalizeHistorySearch(name).includes(normalizedTerm)
+                || normalizeHistorySearch(filename).includes(normalizedTerm)
+                || batchDateSearchValues(batch.created_at).some((date) => date.includes(normalizedTerm))
+            ));
+    });
+});
 const records = computed(() => selectedBatch.value?.records ?? []);
 const recordIndex = computed(() => records.value.findIndex((record) => record.id === selectedRecord.value?.id));
 const availableFields = computed(() => {
@@ -953,7 +999,10 @@ onBeforeUnmount(() => {
     <main class="mx-auto max-w-7xl px-5 py-8">
       <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div><h1 class="text-3xl font-bold">{{ {upload:'Upload Excel',canva:'Canva Design',history:'Upload history'}[activePage] }}</h1><p class="mt-1 text-sm text-slate-500">{{ activePage==='canva' ? 'Analyze your workbook, map code columns, then create a reusable label layout.' : 'Each selected table gets its own history folder and label canvas; every data row gets a label.' }}</p></div>
-        <input v-model="query" class="w-80 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Search Excel, serial, part no…" />
+        <label v-if="activePage==='history'" class="w-full sm:w-80">
+          <span class="sr-only">Search history folders by name or upload date</span>
+          <input v-model="query" type="search" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Search folder or date (e.g. Jan 1, 2000 or 1/1/00)…" />
+        </label>
       </div>
       <div v-if="error" role="alert" class="mb-5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
         <b class="block">Upload needs a correction</b>
@@ -1045,15 +1094,25 @@ onBeforeUnmount(() => {
         <div v-if="!deleteEnabled && !desktopMode" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Sign in again to manage your workbook history.</div>
         <div v-if="historyMessage" role="status" class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{{ historyMessage }}</div>
         <div v-if="historyError" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{{ historyError }}</div>
-        <div class="grid gap-5 lg:grid-cols-[390px_1fr]">
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,430px)_minmax(0,1fr)]">
         <article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div v-if="historyLoading" role="status" aria-live="polite" class="space-y-3 p-3"><div class="flex items-center gap-3 rounded-lg bg-blue-50 p-4 text-sm font-medium text-blue-800"><span class="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700" aria-hidden="true"></span>Loading your folders…</div><div v-for="item in 3" :key="item" class="animate-pulse rounded-xl border border-slate-200 p-4"><div class="h-4 w-2/3 rounded bg-slate-200"></div><div class="mt-3 h-3 w-1/2 rounded bg-slate-100"></div></div></div>
           <div v-else-if="!visibleBatches.length" class="p-8 text-center text-sm text-slate-500">No matching uploads yet.</div>
-          <div v-for="batch in visibleBatches" :key="batch.id" class="mb-3 overflow-hidden rounded-xl border border-slate-200">
-            <div class="flex flex-wrap items-center gap-2 bg-slate-50 p-2">
-              <button @click="toggleBatch(batch.id)" :aria-expanded="selectedBatch?.id===batch.id" class="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-2 text-left hover:bg-blue-50"><span class="min-w-0 flex-1"><b class="block truncate">📁 {{ batch.name }}</b><small class="mt-1 block truncate text-slate-500">{{ batch.row_count }} rows · {{ batch.original_filename }}</small></span><span class="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-lg text-slate-600">{{ selectedBatch?.id===batch.id?'⌄':'›' }}</span></button>
-              <button @click="downloadBatchPdf(batch)" :disabled="pdfDownloading||deletingId!==null||loadingBatchId===batch.id" class="shrink-0 rounded-lg border border-indigo-200 bg-white px-2 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50" :title="`Download all ${batch.row_count} labels in this folder as a two-per-page PDF`">Download PDF</button>
-              <button @click="deleteBatch(batch)" :disabled="!deleteEnabled||deletingId!==null||pdfDownloading" class="shrink-0 rounded-lg px-2 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40" :title="deleteEnabled ? 'Delete this workbook folder and all its labels' : 'Sign in again to delete your data'">Delete folder</button>
+          <div v-for="batch in visibleBatches" :key="batch.id" class="mb-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+            <div class="p-3">
+              <div class="flex min-w-0 items-start gap-3">
+                <span class="mt-0.5 shrink-0 text-lg" aria-hidden="true">📁</span>
+                <button @click="toggleBatch(batch.id)" :aria-expanded="selectedBatch?.id===batch.id" class="min-w-0 flex-1 rounded-lg py-1 text-left hover:text-blue-800">
+                  <b class="block whitespace-normal break-words text-sm leading-5 text-slate-900">{{ batch.name }}</b>
+                  <small class="mt-1 block whitespace-normal break-words text-slate-600">{{ batch.row_count }} rows · {{ batch.original_filename }}</small>
+                  <small class="mt-1 block whitespace-normal break-words text-xs font-medium text-slate-700">Uploaded {{ formatBatchDate(batch.created_at) }}</small>
+                </button>
+                <button @click="toggleBatch(batch.id)" :aria-expanded="selectedBatch?.id===batch.id" :aria-label="selectedBatch?.id===batch.id?'Collapse folder':'Open folder'" class="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-lg text-slate-600 hover:bg-blue-50">{{ selectedBatch?.id===batch.id?'⌄':'›' }}</button>
+              </div>
+              <div class="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200/80 pt-2">
+                <button @click="downloadBatchPdf(batch)" :disabled="pdfDownloading||deletingId!==null||loadingBatchId===batch.id" class="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50" :title="`Download all ${batch.row_count} labels in this folder as a two-per-page PDF`">Download PDF</button>
+                <button @click="deleteBatch(batch)" :disabled="!deleteEnabled||deletingId!==null||pdfDownloading" class="rounded-lg px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40" :title="deleteEnabled ? 'Delete this workbook folder and all its labels' : 'Sign in again to delete your data'">Delete folder</button>
+              </div>
             </div>
             <div v-if="selectedBatch?.id===batch.id" class="max-h-[60vh] overflow-auto p-2">
               <div v-if="loadingBatchId===batch.id" role="status" class="flex items-center justify-center gap-2 rounded-lg bg-blue-50 px-4 py-6 text-sm text-blue-800"><span class="h-4 w-4 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700" aria-hidden="true"></span>Loading rows…</div>
