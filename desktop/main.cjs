@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
@@ -6,6 +7,85 @@ const path = require('node:path');
 
 let server;
 let window;
+let updatePromptOpen = false;
+let updateDownloadRequested = false;
+
+function setupAutoUpdates() {
+    if (!app.isPackaged) return;
+
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+
+    autoUpdater.on('update-available', async (info) => {
+        if (updatePromptOpen || !window || window.isDestroyed()) return;
+        updatePromptOpen = true;
+        try {
+            const result = await dialog.showMessageBox(window, {
+                type: 'info',
+                title: 'Update Available',
+                message: `Ogami Label Studio ${info.version} is available.`,
+                detail: 'Download and install the latest version to get the newest improvements. Your saved workbooks, designs, and local data will remain on this computer. Windows may ask for administrator approval during installation.',
+                buttons: ['Download Update', 'Later'],
+                defaultId: 1,
+                cancelId: 1,
+                noLink: true,
+            });
+            if (result.response === 0) {
+                updateDownloadRequested = true;
+                await autoUpdater.downloadUpdate().catch(() => {});
+            }
+        } finally {
+            updatePromptOpen = false;
+        }
+    });
+
+    autoUpdater.on('download-progress', (progress) => {
+        if (window && !window.isDestroyed()) window.setProgressBar(progress.percent / 100);
+    });
+
+    autoUpdater.on('update-downloaded', async (info) => {
+        updateDownloadRequested = false;
+        if (window && !window.isDestroyed()) window.setProgressBar(-1);
+        if (!window || window.isDestroyed()) {
+            autoUpdater.quitAndInstall(false, true);
+            return;
+        }
+
+        const result = await dialog.showMessageBox(window, {
+            type: 'info',
+            title: 'Update Ready to Install',
+            message: `Ogami Label Studio ${info.version} is ready.`,
+            detail: 'Restart now to finish installing the update, or choose Later and it will install when you close the app. Windows may ask for administrator approval.',
+            buttons: ['Restart and Install', 'Later'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+        });
+        if (result.response === 0) autoUpdater.quitAndInstall(false, true);
+    });
+
+    autoUpdater.on('error', async () => {
+        if (!updateDownloadRequested) return;
+        updateDownloadRequested = false;
+        if (window && !window.isDestroyed()) {
+            window.setProgressBar(-1);
+            await dialog.showMessageBox(window, {
+                type: 'warning',
+                title: 'Update Download Failed',
+                message: 'The update could not be downloaded.',
+                detail: 'Check your internet connection and try again the next time you open Ogami Label Studio.',
+                buttons: ['OK'],
+                noLink: true,
+            });
+        }
+    });
+
+    const checkForUpdates = () => autoUpdater.checkForUpdates().catch(() => {});
+    const initialCheck = setTimeout(checkForUpdates, 10_000);
+    initialCheck.unref();
+    const periodicCheck = setInterval(checkForUpdates, 6 * 60 * 60 * 1000);
+    periodicCheck.unref();
+}
 
 function locations() {
     const packaged = app.isPackaged;
@@ -102,6 +182,7 @@ async function createWindow() {
         });
         window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         await window.loadURL(url);
+        setupAutoUpdates();
     } catch (error) {
         dialog.showErrorBox('Ogami Label Studio could not start', error.message);
         app.quit();

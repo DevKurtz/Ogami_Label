@@ -18,7 +18,9 @@ The installer output is written to `release/`. The app stores its database and l
 
 The NSIS installer is configured per-machine (all users); Windows may request administrator approval during installation.
 
-The web header links to the latest GitHub Release installer by default. To publish an update, push a tag named `desktop-vX.Y.Z`; the included GitHub Actions workflow builds the Windows installer and attaches it to the release. Set `DESKTOP_INSTALLER_URL` only if you choose a different release host.
+The web header links to the latest GitHub Release installer by default. Packaged desktop apps check GitHub Releases for updates at startup and every six hours while open. When an update is found, the user can download it from an English prompt and restart to install; choosing Later defers installation until the app closes. The updater downloads the release manifest and installer over HTTPS. The Windows installer is per-machine, so Windows may request administrator approval. Local workbooks and app data remain under the user's application-data directory during updates.
+
+To publish an update, push a tag named `desktop-vX.Y.Z` that matches the version in `package.json`. The included GitHub Actions workflow builds and publishes the NSIS installer together with Electron's update metadata. Users on releases before v1.0.7 must install v1.0.7 once manually; earlier installers do not contain the updater. Set `DESKTOP_INSTALLER_URL` only if you choose a different release host.
 
 The installer is Windows-only. Keep the PHP distribution's license and notices with the release. `npm install` resolves the Electron packaging dependencies listed in the project manifest.
 

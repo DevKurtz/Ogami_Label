@@ -2,7 +2,7 @@
     "$schema": "https://www.schemastore.org/package.json",
     "name": "ogami-label-studio",
     "private": true,
-    "version": "1.0.6",
+    "version": "1.0.7",
     "description": "Offline desktop label design and PDF export for Ogami workbooks",
     "author": "Ogami Label Studio",
     "type": "module",
@@ -12,7 +12,8 @@
         "desktop:dev": "electron .",
         "desktop:build": "vite build --configLoader runner --outDir desktop/build --emptyOutDir false",
         "desktop:runtime": "powershell -ExecutionPolicy Bypass -File desktop/prepare-runtime.ps1 -PhpRuntime %OGAMI_PHP_RUNTIME%",
-        "desktop:dist": "npm run desktop:build && electron-builder --win nsis --publish never --config.electronDist=node_modules/electron/dist"
+        "desktop:dist": "npm run desktop:build && electron-builder --win nsis --publish never --config.electronDist=node_modules/electron/dist",
+        "desktop:release": "npm run desktop:build && electron-builder --win nsis --publish always --config.electronDist=node_modules/electron/dist"
     },
     "devDependencies": {
         "@tailwindcss/vite": "^4.3.5",
@@ -32,6 +33,13 @@
     "build": {
         "appId": "com.ogami.labelstudio",
         "productName": "Ogami Label Studio",
+        "publish": {
+            "provider": "github",
+            "owner": "DevKurtz",
+            "repo": "Ogami_Label",
+            "releaseType": "release",
+            "tagNamePrefix": "desktop-v"
+        },
         "icon": "desktop/assets/ogami-icon.ico",
         "electronLanguages": [
             "en-US"
@@ -108,5 +116,8 @@
         "electron-winstaller@5.4.0": true,
         "esbuild@0.28.2": true,
         "electron@45.5.0": true
+    },
+    "dependencies": {
+        "electron-updater": "^6.8.11"
     }
 }

@@ -44,13 +44,8 @@ jobs:
         shell: pwsh
         run: node node_modules/electron/install.js
 
-      - name: Build Windows installer
+      - name: Build and publish Windows installer with update metadata
         shell: pwsh
-        run: npm run desktop:dist
-
-      - name: Publish installer to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Ogami Label Studio ${{ github.ref_name }}
-          generate_release_notes: true
-          files: release/Ogami-Label-Studio-Setup.exe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run desktop:release
