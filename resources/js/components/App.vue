@@ -407,7 +407,7 @@ function makeLegacyTemplate() {
     text('', 'COMPONENT S/N', 552, 224, 205, 22, 17);
     text('', 'SUPPLIER NUMBER', 8, 293, 245, 22, 17); text('', '(V)', 8, 319, 60, 22, 17); text('supplierNumber', '', 8, 319, 225, 34, 22, 'right');
     barcode('supplierCode', 23, 351, 224, 28); text('supplierCode', '', 40, 382, 190, 20, 10, 'center');
-    text('', 'MFG DAT', 260, 293, 275, 22, 17); text('mfgDate', '', 260, 315, 280, 38, 25, 'center');
+    text('', 'MFG DATE', 260, 293, 275, 22, 17); text('mfgDate', '', 260, 315, 280, 38, 25, 'center');
     text('', 'SUPPLIER PN', 552, 293, 205, 22, 17); text('', '(2P)', 552, 327, 205, 22, 17);
     text('', 'SERIAL NO', 8, 410, 180, 22, 17); text('', '(S)', 8, 435, 45, 22, 17); text('serialNo', '', 15, 435, 405, 32, 22, 'center');
     barcode('serialCode', 38, 470, 361, 32); text('serialCode', '', 38, 505, 361, 20, 10, 'center');

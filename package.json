@@ -2,7 +2,7 @@
     "$schema": "https://www.schemastore.org/package.json",
     "name": "ogami-label-studio",
     "private": true,
-    "version": "1.0.5",
+    "version": "1.0.6",
     "description": "Offline desktop label design and PDF export for Ogami workbooks",
     "author": "Ogami Label Studio",
     "type": "module",
