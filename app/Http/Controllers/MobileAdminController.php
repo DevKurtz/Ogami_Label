@@ -1,0 +1,127 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\CompanySubscription;
+use App\Models\PaymentSubmission;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class MobileAdminController extends Controller
+{
+    public function session(Request $request): JsonResponse
+    {
+        return response()->json([
+            'csrf_token' => csrf_token(),
+            'admin' => $request->user()?->is_admin ? $request->user()->only(['id', 'name']) : null,
+        ]);
+    }
+
+    public function login(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'username' => ['required', 'string', 'max:80'],
+            'password' => ['required', 'string', 'max:1024'],
+        ]);
+        $username = Str::lower(Str::squish($data['username']));
+        abort_unless(Auth::attempt(['username' => $username, 'password' => $data['password'], 'is_admin' => true]), 422, 'Invalid admin credentials.');
+        $request->session()->regenerate();
+        return $this->session($request);
+    }
+
+    private function requireAdmin(Request $request): void
+    {
+        abort_unless($request->user()?->is_admin, 403, 'Admin access is required.');
+    }
+
+    public function index(Request $request, PaymentSubmissionController $payments): JsonResponse
+    {
+        $this->requireAdmin($request);
+        $items = PaymentSubmission::query()->latest('id')->limit(100)->get([
+            'id', 'user_id', 'payer_name', 'payer_email', 'billing_interval', 'amount',
+            'status', 'review_reason', 'reviewed_at', 'created_at',
+        ]);
+        $company = CompanySubscription::current();
+        return response()->json([
+            'submissions' => $items->map(fn ($item) => $payments->summary($item) + [
+                'ends_at' => $company->manual_payment_submission_id == $item->id ? $company->ends_at : null,
+            ])->values(),
+            'pending_count' => PaymentSubmission::where('status', 'pending')->count(),
+            'approved_total' => (int) PaymentSubmission::where('status', 'approved')->sum('amount'),
+            'push_configured' => filled(config('services.firebase.service_account_base64')),
+        ]);
+    }
+
+    public function proof(Request $request, PaymentSubmission $submission): JsonResponse
+    {
+        $this->requireAdmin($request);
+        return response()->json(['mime' => $submission->proof_mime, 'base64' => $submission->proof_base64]);
+    }
+
+    public function decide(Request $request, PaymentSubmission $submission, PaymentSubmissionController $payments): JsonResponse
+    {
+        $this->requireAdmin($request);
+        $data = $request->validate([
+            'decision' => ['required', 'in:approve,decline'],
+            'reason' => ['required_if:decision,decline', 'nullable', 'string', 'max:1000'],
+        ]);
+        CompanySubscription::current();
+        $reviewed = DB::transaction(function () use ($request, $submission, $data) {
+            $company = CompanySubscription::query()->whereKey(1)->lockForUpdate()->firstOrFail();
+            $item = PaymentSubmission::query()->whereKey($submission->id)->lockForUpdate()->firstOrFail();
+            abort_unless($item->status === 'pending', 409, 'This submission has already been reviewed.');
+            if ($data['decision'] === 'approve') {
+                abort_if($company->hasActivePaidPeriod() || ($company->paymongo_subscription_id && $company->status === 'active'), 409, 'An active subscription already exists.');
+                $now = now();
+                $company->forceFill([
+                    'plan' => 'business',
+                    'billing_interval' => $item->billing_interval,
+                    'price_amount' => $item->amount,
+                    'status' => 'active',
+                    'monthly_upload_limit' => 1000000,
+                    'starts_at' => $now,
+                    'ends_at' => $item->billing_interval === 'yearly' ? $now->copy()->addYearNoOverflow() : $now->copy()->addMonthNoOverflow(),
+                    'payment_verified_at' => $now,
+                    'manual_payment_submission_id' => $item->id,
+                    'paymongo_customer_id' => null,
+                    'paymongo_subscription_id' => null,
+                    'paymongo_mode' => null,
+                    'cancellation_reason' => null,
+                    'cancellation_details' => null,
+                    'canceled_at' => null,
+                    'canceled_by_user_id' => null,
+                ])->save();
+            }
+            $item->forceFill([
+                'status' => $data['decision'] === 'approve' ? 'approved' : 'declined',
+                'review_reason' => $data['decision'] === 'decline' ? trim($data['reason']) : null,
+                'reviewed_by' => $request->user()->id,
+                'reviewed_at' => now(),
+            ])->save();
+            return $item;
+        });
+        return response()->json(['submission' => $payments->summary($reviewed)]);
+    }
+
+    public function registerDevice(Request $request): JsonResponse
+    {
+        $this->requireAdmin($request);
+        $data = $request->validate(['token' => ['required', 'string', 'max:512']]);
+        DB::table('admin_push_devices')->updateOrInsert(
+            ['token' => $data['token']],
+            ['user_id' => $request->user()->id, 'created_at' => now(), 'updated_at' => now()]
+        );
+        return response()->json(['registered' => true]);
+    }
+
+    public function removeDevice(Request $request): JsonResponse
+    {
+        $this->requireAdmin($request);
+        $data = $request->validate(['token' => ['required', 'string', 'max:512']]);
+        DB::table('admin_push_devices')->where('user_id', $request->user()->id)->where('token', $data['token'])->delete();
+        return response()->json(['removed' => true]);
+    }
+}

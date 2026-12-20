@@ -3,6 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Swal from 'sweetalert2';
 import 'sweetalert2/dist/sweetalert2.min.css';
 import QRCode from 'qrcode';
+import ConnectionNotice from './ConnectionNotice.vue';
+import ContactWidget from './ContactWidget.vue';
+import ClientChat from './ClientChat.vue';
+import ManualPayment from './ManualPayment.vue';
 
 const toast = Swal.mixin({
     toast: true,
@@ -56,6 +60,17 @@ const pdfProgressPercent = computed(() => pdfStage.value === 'Building PDF' ? 10
 const downloadError = ref('');
 const deleteEnabled = ref(false);
 const userName = document.querySelector('meta[name="user-name"]')?.content ?? '';
+const userEmail = document.querySelector('meta[name="user-email"]')?.content ?? '';
+const subscription = ref(null);
+const subscriptionPage = ref(false);
+const checkoutBusy = ref(false);
+const cancellationBusy = ref(false);
+const documentsModalOpen = ref(false);
+const legalDocumentTab = ref('terms');
+const viewedLegalDocuments = ref({ terms: false, privacy: false, cancellation: false });
+const termsAccepted = ref(false);
+const canAcceptDocuments = computed(() => termsAccepted.value && Object.values(viewedLegalDocuments.value).every(Boolean));
+const companyNameDraft = ref('');
 const desktopMode = document.querySelector('meta[name="desktop-mode"]')?.content === 'true';
 const desktopInstallerUrl = document.querySelector('meta[name="desktop-installer-url"]')?.content ?? '';
 let redirectingAfterAuthFailure = false;
@@ -289,6 +304,97 @@ async function request(url, options = {}) {
     const body = await response.json();
     if (!response.ok) throw new Error(Object.values(body.errors ?? {})[0]?.[0] ?? body.message ?? 'Something went wrong. Please try again.');
     return body;
+}
+async function loadSubscription() {
+    try {
+        subscription.value = await request('/api/subscription');
+        companyNameDraft.value = subscription.value.company === 'Ogami Local Workspace' ? '' : subscription.value.company;
+        termsAccepted.value = Boolean(subscription.value.terms_accepted_at);
+    } catch {}
+}
+async function saveCompanyProfile() {
+    try { await request('/api/subscription/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ company_name: companyNameDraft.value }) }); await loadSubscription(); await notify('success', 'Company profile saved'); }
+    catch (exception) { await notify('error', 'Could not save', exception.message); }
+}
+async function acceptLocalTerms() {
+    try { await request('/api/subscription/terms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true, document_versions: { terms: subscription.value.terms_version, privacy: subscription.value.terms_version, cancellation: subscription.value.terms_version } }) }); await loadSubscription(); documentsModalOpen.value = false; subscriptionPage.value = true; await notify('success', 'Document acceptance recorded'); }
+    catch (exception) { await notify('error', 'Could not record acceptance', exception.message); }
+}
+function declineDocuments() {
+    if (desktopMode) { window.ogamiDesktop?.quit(); return; }
+    logout();
+}
+async function enterLabelSystem() {
+    subscriptionPage.value = false;
+    await loadSavedDesigns();
+    historyLoading.value = true;
+    try { await refreshBatches(); } catch (exception) { error.value = exception.message; notify('error', 'Could not load History', exception.message); }
+    finally { historyLoading.value = false; }
+    try { deleteEnabled.value = (await request('/api/delete-status')).enabled; } catch { deleteEnabled.value = false; }
+    window.ogamiDesktop?.ready();
+}
+async function startSandboxCheckout(interval) {
+    if (!subscription.value?.payment_configured || checkoutBusy.value) return;
+    checkoutBusy.value = true;
+    let checkout;
+    try {
+        const form = await Swal.fire({
+            title: 'PayMongo sandbox · test card',
+            html: `<p class="mb-3 text-left text-sm">Test only. No real charge. Enter the PayMongo test card here; the card number and CVC are sent directly to PayMongo, never to Ogami.</p><input id="pay-card" class="swal2-input" inputmode="numeric" autocomplete="cc-number" placeholder="Card number" value="4120000000000007"><div class="flex gap-2"><input id="pay-exp-month" class="swal2-input" inputmode="numeric" placeholder="MM" value="12"><input id="pay-exp-year" class="swal2-input" inputmode="numeric" placeholder="YYYY" value="2030"><input id="pay-cvc" class="swal2-input" inputmode="numeric" autocomplete="cc-csc" placeholder="CVC" value="123"></div><input id="pay-name" class="swal2-input" autocomplete="cc-name" placeholder="Name on card" value="${userName.replace(/[&<>"']/g, '')}">`,
+            showCancelButton: true, confirmButtonText: `Continue · ₱${(interval === 'yearly' ? 14990 : 1499).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`, cancelButtonText: 'Cancel',
+            preConfirm: () => {
+                const number = document.getElementById('pay-card').value.replace(/\s+/g, '');
+                const month = Number(document.getElementById('pay-exp-month').value);
+                const year = Number(document.getElementById('pay-exp-year').value);
+                const cvc = document.getElementById('pay-cvc').value.trim();
+                const name = document.getElementById('pay-name').value.trim();
+                if (!/^\d{12,19}$/.test(number) || month < 1 || month > 12 || year < new Date().getFullYear() || !/^\d{3,4}$/.test(cvc) || !name) { Swal.showValidationMessage('Check the test card fields.'); return false; }
+                return { number, month, year, cvc, name };
+            },
+        });
+        if (!form.isConfirmed) return;
+        checkout = await request('/api/subscription/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ billing_interval: interval }) });
+        const direct = await fetch('https://api.paymongo.com/v1/payment_methods', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${btoa(`${checkout.public_key}:`)}` }, body: JSON.stringify({ data: { attributes: { type: 'card', details: { card_number: form.value.number, exp_month: form.value.month, exp_year: form.value.year, cvc: form.value.cvc }, billing: { name: form.value.name, email: userEmail } } } }) });
+        const methodResult = await direct.json();
+        if (!direct.ok || !methodResult.data?.id) throw new Error(methodResult.errors?.[0]?.detail ?? 'PayMongo could not create the test payment method.');
+        const attached = await fetch(`https://api.paymongo.com/v1/payment_intents/${encodeURIComponent(checkout.payment_intent_id)}/attach`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${btoa(`${checkout.public_key}:`)}` }, body: JSON.stringify({ data: { attributes: { payment_method: methodResult.data.id, client_key: checkout.client_key, return_url: `${window.location.origin}/?payment_attempt=${encodeURIComponent(checkout.attempt_id)}` } } }) });
+        const paymentResult = await attached.json();
+        if (!attached.ok) throw new Error(paymentResult.errors?.[0]?.detail ?? 'PayMongo could not attach this test card.');
+        const nextAction = paymentResult.data?.attributes?.next_action?.redirect?.url;
+        if (paymentResult.data?.attributes?.status === 'awaiting_next_action' && nextAction) { window.location.assign(nextAction); return; }
+        await confirmSandboxCheckout(checkout.attempt_id);
+    } catch (exception) {
+        await notify('error', 'Sandbox checkout did not finish', exception.message);
+    } finally { checkoutBusy.value = false; }
+}
+async function confirmSandboxCheckout(attemptId) {
+    try {
+        const result = await request(`/api/subscription/checkout/${encodeURIComponent(attemptId)}`);
+        if (result.status === 'active') { await loadSubscription(); await notify('success', 'Sandbox subscription active', 'The test payment is verified.'); }
+        else await notify('info', 'Payment not confirmed', 'Paid access stays locked until PayMongo confirms payment. Retry from the subscription page.');
+    } catch (exception) { await notify('error', 'Could not verify payment', exception.message); }
+}
+async function cancelSubscription() {
+    if (cancellationBusy.value) return;
+    const result = await Swal.fire({
+        title: 'Cancel company subscription?',
+        html: '<p class="text-left text-sm">This sandbox subscription ends immediately after PayMongo confirms cancellation. Paid features will stop, and the company returns to one workbook upload per month. Any already-open PayMongo invoice may still be collectible.</p><label class="mt-4 block text-left text-sm">Reason<select id="cancel-reason" class="swal2-select w-full"><option value="unused">We no longer use the system</option><option value="too_expensive">Price or budget</option><option value="missing_features">Missing features</option><option value="switched_service">Switched to another service</option><option value="technical_issue">Technical problem</option><option value="other">Other</option></select></label><textarea id="cancel-details" class="swal2-textarea" maxlength="1000" placeholder="For a technical problem or other reason, please describe (at least 10 characters)."></textarea>',
+        showCancelButton: true, confirmButtonText: 'Request cancellation', confirmButtonColor: '#dc2626', cancelButtonText: 'Keep subscription',
+        preConfirm: () => {
+            const reason = document.getElementById('cancel-reason').value;
+            const details = document.getElementById('cancel-details').value.trim();
+            if (['technical_issue', 'other'].includes(reason) && details.length < 10) { Swal.showValidationMessage('Add at least 10 characters for this reason.'); return false; }
+            return { reason, details };
+        },
+    });
+    if (!result.isConfirmed) return;
+    cancellationBusy.value = true;
+    try {
+        await request('/api/subscription/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result.value) });
+        await loadSubscription();
+        await notify('success', 'Subscription canceled', 'Paid access has stopped. Your company is now on Free.');
+    } catch (exception) { await notify('error', 'Cancellation not confirmed', exception.message); }
+    finally { cancellationBusy.value = false; }
 }
 async function refreshBatches() {
     batches.value = await request('/api/batches');
@@ -952,12 +1058,15 @@ async function downloadBatchPdf(batch = selectedBatch.value) {
 
 onMounted(async () => {
     window.addEventListener('keydown', handleDesignShortcut);
-    await loadSavedDesigns();
+    await loadSubscription();
+    const paymentAttempt = new URLSearchParams(window.location.search).get('payment_attempt');
+    if (paymentAttempt) {
+        window.history.replaceState({}, '', window.location.pathname);
+        await confirmSandboxCheckout(paymentAttempt);
+    }
+    if (subscription.value?.needs_acceptance) { viewedLegalDocuments.value.terms = true; documentsModalOpen.value = true; }
+    else if (subscription.value) subscriptionPage.value = true;
     window.addEventListener('pageshow', handlePageShow);
-    historyLoading.value = true;
-    try { await refreshBatches(); } catch (exception) { error.value = exception.message; notify('error', 'Could not load History', exception.message); }
-    finally { historyLoading.value = false; }
-    try { deleteEnabled.value = (await request('/api/delete-status')).enabled; } catch { deleteEnabled.value = false; }
 });
 function handlePageShow(event) {
     if (!event.persisted) return;
@@ -987,15 +1096,38 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="min-h-screen bg-slate-100 text-slate-900">
+    <ContactWidget />
+    <ClientChat v-if="!desktopMode" />
+    <div v-if="documentsModalOpen && subscription" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 p-4" role="dialog" aria-modal="true" aria-labelledby="legal-title">
+      <section class="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <header class="border-b p-6"><p class="text-xs font-bold uppercase tracking-wider text-blue-700">Before continuing</p><h1 id="legal-title" class="mt-1 text-2xl font-bold">Review and accept the service documents</h1><p class="mt-1 text-sm text-slate-600">You need to accept each current document version to use the label system.</p></header>
+        <nav class="flex gap-2 overflow-x-auto border-b px-6 pt-3"><button v-for="doc in subscription.documents" :key="doc.id" @click="legalDocumentTab=doc.id; viewedLegalDocuments[doc.id]=true" class="whitespace-nowrap rounded-t-lg px-4 py-2 text-sm font-semibold" :class="legalDocumentTab===doc.id?'bg-blue-50 text-blue-800':'text-slate-500 hover:bg-slate-50'">{{ doc.title }} {{ viewedLegalDocuments[doc.id]?'✓':'' }}</button></nav>
+        <article class="min-h-0 flex-1 overflow-y-auto p-6 text-sm leading-6 text-slate-700">
+          <template v-if="legalDocumentTab==='terms'"><h2 class="text-lg font-bold text-slate-900">Terms of Service · local sandbox draft</h2><p class="mt-3">Ogami Label Studio is software provided by its independent owner. The provider retains ownership of the software and source code. The client company retains ownership of its uploaded business data and generated label content.</p><p class="mt-3">Evaluation prices are ₱1,499 monthly or ₱14,990 yearly, billed at the displayed interval. One company subscription is intended for the client company. Production cross-device access requires a shared trusted server; this local desktop database is not synchronized across installations.</p><p class="mt-3">Sandbox payments use PayMongo test keys and do not collect real money. Paid access begins only after the server verifies PayMongo's payment status. A confirmed cancellation ends paid access immediately; Free permits one workbook upload per company each month. Existing records are not deleted merely because access changes.</p><p class="mt-3">This is an evaluation draft, not a final paid-service contract or legal advice. Production requires final provider/company identity, taxes, renewal, dispute, support, refund and liability terms and professional review.</p></template>
+          <template v-else-if="legalDocumentTab==='privacy'"><h2 class="text-lg font-bold text-slate-900">Privacy Policy · local evaluation draft</h2><p class="mt-3">The system stores account and company details, subscription state, uploaded workbook row values, label designs, generated records, checkout attempt IDs, and cancellation reasons/details to provide label generation and usage tracking.</p><p class="mt-3">On this current local desktop build, data is stored in the app's local database on each device. Device users with operating-system access may access those files. The records are not currently synchronized between desktop installations or shared with the web app.</p><p class="mt-3">Sandbox checkout sends the signed-in account name and email to PayMongo to create a test customer. Card details are sent by this browser directly to PayMongo using a public test key; this app server does not receive or save the card number or CVC. Use only PayMongo test card numbers.</p><p class="mt-3">For privacy and support questions, contact demesakurtdaryl@gmail.com, 09085292366 / 09666591797, or Facebook: Kurt Daryl DE Mesa.</p><p class="mt-3">The production policy must identify the data controller and processor, lawful purpose, retention, security safeguards, user rights process, breach contact, and any hosting or payment subprocessors. Avoid uploading personal or confidential data during this local evaluation unless authorized.</p></template>
+          <template v-else><h2 class="text-lg font-bold text-slate-900">Cancellation and Refund Policy · local sandbox draft</h2><p class="mt-3">The company account owner can cancel a verified subscription from this page. A reason is recorded for support and audit purposes. Once PayMongo confirms cancellation, paid access ends immediately and Free access rules apply. Existing open PayMongo invoices may remain collectible.</p><p class="mt-3">Cancellation does not automatically mean a refund. Duplicate charges and billing disputes must be handled under PayMongo procedures and the final reviewed production policy. The local sandbox makes no real charge.</p><p class="mt-3">Company records are not automatically erased on cancellation. Export important data before requesting account closure; the final retention and deletion schedule must be published before production.</p></template>
+          <p class="mt-5 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Local prototype draft · version {{ subscription.terms_version }}. These documents need business details and professional review before becoming paid-service contracts.</p>
+        </article>
+        <footer class="border-t bg-slate-50 p-5"><label class="flex items-start gap-3 text-sm"><input v-model="termsAccepted" type="checkbox" class="mt-1"/><span>I have read and agree to the Terms of Service, Privacy Policy, and Cancellation and Refund Policy shown above.</span></label><p v-if="!Object.values(viewedLegalDocuments).every(Boolean)" class="mt-2 text-xs text-amber-800">Open each document tab before accepting.</p><div class="mt-4 flex flex-wrap justify-between gap-3"><button @click="declineDocuments" class="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700">Decline and exit</button><button :disabled="!canAcceptDocuments" @click="acceptLocalTerms" class="rounded-lg bg-blue-700 px-5 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">Accept and continue</button></div></footer>
+      </section>
+    </div>
+    <template v-if="subscriptionPage && subscription">
+      <ManualPayment :documents="subscription.documents" :ends-at="subscription.ends_at"
+        :desktop-mode="desktopMode" :active-paid="subscription.active_paid" :user-name="userName" :user-email="userEmail"
+        @updated="loadSubscription" @back="enterLabelSystem"
+        @document="id => { legalDocumentTab=id; documentsModalOpen=true; termsAccepted=Boolean(subscription.terms_accepted_at); }" />
+    </template>
+    <template v-else>
     <header class="sticky top-0 z-10 border-b border-slate-200 bg-white">
       <div class="mx-auto flex h-16 max-w-7xl items-center gap-9 px-5">
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap text-lg font-extrabold"><img :src="'/ogami-mark.svg'" alt="" class="h-9 w-9"/><span>OGAMI <span class="text-blue-600">LABEL STUDIO</span></span></div>
         <nav class="flex h-full gap-2">
-          <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button>
+          <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button><button @click="subscriptionPage=true; loadSubscription()" class="border-b-2 px-4 font-semibold text-indigo-700">Subscription</button>
         </nav>
         <div class="ml-auto flex items-center gap-3 text-xs text-slate-500"><span v-if="desktopMode" class="rounded-full bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">Offline · saved on this device</span><template v-else><a v-if="desktopInstallerUrl" :href="desktopInstallerUrl" download target="_blank" rel="noopener noreferrer" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-indigo-800 hover:bg-indigo-100">Download desktop app</a><button v-else type="button" disabled title="Set the desktop installer download URL to publish this download." class="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-400">Desktop app · preparing</button><span>{{ userName }}</span><button @click="logout" class="rounded-lg border border-slate-300 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">Sign out</button></template></div>
       </div>
     </header>
+    <ConnectionNotice />
     <main class="mx-auto max-w-7xl px-5 py-8">
       <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div><h1 class="text-3xl font-bold">{{ {upload:'Upload Excel',canva:'Canva Design',history:'Upload history'}[activePage] }}</h1><p class="mt-1 text-sm text-slate-500">{{ activePage==='canva' ? 'Analyze your workbook, map code columns, then create a reusable label layout.' : 'Each selected table gets its own history folder and label canvas; every data row gets a label.' }}</p></div>
@@ -1141,6 +1273,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </main>
+    </template>
     <div v-if="pdfDownloading||deletingFolder" class="fixed inset-0 z-[60] grid place-items-center bg-slate-950/40 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-live="polite" aria-busy="true" :aria-label="pdfDownloading ? 'Preparing folder PDF' : 'Deleting workbook folder'">
       <section class="w-full max-w-md rounded-2xl bg-white p-7 text-center shadow-2xl ring-1 ring-slate-200">
         <div class="relative mx-auto mb-5 grid h-16 w-16 place-items-center"><span class="absolute inset-0 animate-ping rounded-full bg-blue-100 opacity-60" style="animation-duration: 2s"></span><span class="relative h-12 w-12 animate-spin rounded-full border-[5px] border-blue-100 border-t-blue-600" aria-hidden="true"></span></div>

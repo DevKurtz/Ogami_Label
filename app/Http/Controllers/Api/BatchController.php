@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\LabelRecord;
 use App\Models\WorkbookBatch;
+use App\Http\Controllers\SubscriptionController;
+use App\Models\CompanySubscription;
 use App\Services\WorkbookImporter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,6 +22,7 @@ class BatchController extends Controller
 {
     public function analyze(Request $request, WorkbookImporter $importer): JsonResponse
     {
+        app(\App\Http\Controllers\SubscriptionController::class)->assertCanGenerate($request, 1);
         $validated = $request->validate(['file' => ['required', 'file', 'max:4096', 'mimes:xlsx,xlsm,xls,csv']]);
         try {
             return response()->json($importer->analyze($validated['file']->getRealPath()));
@@ -224,7 +227,10 @@ class BatchController extends Controller
         }
 
         $baseName = $validated['name'] ?: pathinfo($validated['file']->getClientOriginalName(), PATHINFO_FILENAME);
-        $batches = DB::transaction(function () use ($request, $validated, $imports, $baseName) {
+        $uploadToken = (string) Str::uuid();
+        $batches = DB::transaction(function () use ($request, $validated, $imports, $baseName, $uploadToken) {
+            CompanySubscription::query()->whereKey(1)->lockForUpdate()->firstOrFail();
+            app(SubscriptionController::class)->assertCanGenerate($request, 1);
             $created = [];
             $multiple = count($imports) > 1;
             foreach ($imports as ['table' => $table, 'data' => $imported, 'legacyFormat' => $legacyFormat]) {
@@ -232,6 +238,7 @@ class BatchController extends Controller
                 $batch = $request->user()->batches()->create([
                     'name' => Str::limit($folderName, 160, ''),
                     'original_filename' => $validated['file']->getClientOriginalName(),
+                    'upload_token' => $uploadToken,
                     'row_count' => count($imported['rows']),
                     'field_config' => $table['codeTypes'],
                     'label_template' => $legacyFormat ? null : $table['labelTemplate'],

@@ -25,6 +25,9 @@ class User extends Authenticatable
         'username',
         'password',
         'google_id',
+        'is_admin',
+        'terms_accepted_at',
+        'terms_version',
     ];
 
     /**
@@ -47,6 +50,8 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'is_admin' => 'boolean',
+            'terms_accepted_at' => 'datetime',
         ];
     }
 

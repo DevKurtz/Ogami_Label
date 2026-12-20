@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class WorkbookBatch extends Model
 {
-    protected $fillable = ['user_id', 'name', 'original_filename', 'row_count', 'field_config', 'label_template'];
+    protected $fillable = ['user_id', 'name', 'original_filename', 'upload_token', 'row_count', 'field_config', 'label_template'];
 
     protected function casts(): array
     {

@@ -13,6 +13,15 @@
             <div class="flex items-center gap-3"><img src="/ogami-mark.svg" alt="" class="h-11 w-11"><p class="text-lg font-extrabold">OGAMI <span class="text-blue-600">LABEL STUDIO</span></p></div>
             <h1 class="mt-8 text-2xl font-bold">Sign in to continue</h1>
             <p class="mt-2 text-sm leading-6 text-slate-600">Sign in with your Ogami username and password to access workbooks and label history.</p>
+            <div id="offline-notice" role="status" hidden class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">No internet connection. Online sign in requires internet.</div>
+            <script>
+                function updateOfflineNotice() {
+                    document.getElementById('offline-notice').hidden = navigator.onLine;
+                }
+                window.addEventListener('online', updateOfflineNotice);
+                window.addEventListener('offline', updateOfflineNotice);
+                updateOfflineNotice();
+            </script>
 
             @if ($errors->any())
                 <div role="alert" class="mt-5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">

@@ -12,6 +12,7 @@ class SetOgamiUser extends Command
         {username : Approved sign-in username}
         {--email= : Existing account email to preserve its workbook history}
         {--name= : Display name for this account}
+        {--admin : Grant local subscription administration access}
         {--from-env : Read the password from OGAMI_BOOTSTRAP_PASSWORD}';
 
     protected $description = 'Create or update an approved username and password account';
@@ -76,6 +77,7 @@ class SetOgamiUser extends Command
         $user->name = trim((string) $this->option('name')) ?: ($user->name ?: $username);
         $user->email_verified_at ??= now();
         $user->google_id = null;
+        if ($this->option('admin')) $user->is_admin = true;
         $user->password = $password;
         $user->save();
 
