@@ -21,13 +21,14 @@ class PaymentReviewTest extends TestCase
         ));
     }
 
-    private function submit(User $user, string $interval = 'monthly'): array
+    private function submit(User $user, string $interval = 'monthly', string $ref = '123456789012'): array
     {
         $this->mock(AdminPaymentPush::class)->shouldReceive('notifyNewSubmission')->once();
         return $this->actingAs($user)->withHeaders(['Accept' => 'application/json'])
             ->post('/api/payment-submissions', [
                 'payer_name' => 'Test Payer',
                 'payer_email' => 'payer@example.com',
+                'reference_number' => $ref,
                 'billing_interval' => $interval,
                 'proof' => $this->receipt(),
             ])->assertCreated()->json('submission');
@@ -87,9 +88,27 @@ class PaymentReviewTest extends TestCase
         $this->actingAs($client)->withHeaders(['Accept' => 'application/json'])
             ->post('/api/payment-submissions', [
                 'payer_name' => 'Test Payer', 'payer_email' => 'payer@example.com',
+                'reference_number' => '999999999999',
                 'billing_interval' => 'monthly', 'proof' => $this->receipt(),
             ])->assertConflict();
         $this->assertSame(1, PaymentSubmission::count());
+    }
+
+    public function test_a_duplicate_approved_reference_number_is_rejected(): void
+    {
+        $client = User::factory()->create();
+        $admin = User::factory()->create(['is_admin' => true]);
+        $submission = $this->submit($client, 'monthly', 'REF-77889900');
+        $this->actingAs($admin)->postJson('/admin-mobile/payments/'.$submission['id'].'/decision', ['decision' => 'approve'])
+            ->assertOk();
+        CompanySubscription::current()->forceFill(['ends_at' => now()->subDay()])->save();
+
+        $this->actingAs($client)->withHeaders(['Accept' => 'application/json'])
+            ->post('/api/payment-submissions', [
+                'payer_name' => 'Test Payer', 'payer_email' => 'payer@example.com',
+                'reference_number' => 'ref-77889900',
+                'billing_interval' => 'monthly', 'proof' => $this->receipt(),
+            ])->assertConflict();
     }
 
     public function test_mobile_sign_in_requires_an_admin_account(): void

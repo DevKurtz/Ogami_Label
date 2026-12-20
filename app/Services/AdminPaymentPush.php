@@ -35,7 +35,7 @@ class AdminPaymentPush
             }
             $devices = DB::table('admin_push_devices')
                 ->join('users', 'users.id', '=', 'admin_push_devices.user_id')
-                ->where('users.is_admin', true)->limit(20)->pluck('admin_push_devices.token');
+                ->whereRaw('users.is_admin = true')->limit(20)->pluck('admin_push_devices.token');
             if ($devices->isEmpty()) {
                 return;
             }
@@ -67,23 +67,67 @@ class AdminPaymentPush
             });
 
             foreach ($devices as $device) {
-                try {
-                    Http::withToken($accessToken)->timeout(5)->post(
-                        'https://fcm.googleapis.com/v1/projects/'.rawurlencode($account['project_id']).'/messages:send',
-                        ['message' => [
-                            'fid' => $device,
-                            'notification' => ['title' => $title, 'body' => $body],
-                            'data' => ['type' => $type],
-                            'android' => ['priority' => 'high'],
-                        ]]
-                    )->throw();
-                } catch (Throwable) {
-                    Log::warning('An Ogami admin payment notification could not be delivered.');
+                $targetField = strlen($device) > 40 ? 'token' : 'fid';
+                $fallbackField = $targetField === 'token' ? 'fid' : 'token';
+                $sent = $this->sendToDevice($accessToken, $account['project_id'], $targetField, $device, $title, $body, $type);
+                if (! $sent['ok'] && $sent['status'] === 400) {
+                    $sent = $this->sendToDevice($accessToken, $account['project_id'], $fallbackField, $device, $title, $body, $type);
+                }
+                if (! $sent['ok']) {
+                    Log::warning('An Ogami admin payment notification could not be delivered.', [
+                        'type' => $type,
+                        'status' => $sent['status'],
+                        'field' => $targetField,
+                        'error' => $sent['error'],
+                    ]);
+                    if ($sent['status'] === 404) {
+                        DB::table('admin_push_devices')->where('token', $device)->delete();
+                    }
                 }
             }
-        } catch (Throwable) {
+        } catch (Throwable $e) {
             // The submission remains available in the admin inbox if push is unavailable.
-            Log::warning('Ogami admin payment push is unavailable.');
+            Log::warning('Ogami admin payment push is unavailable.', ['error' => $e->getMessage()]);
+        }
+    }
+
+    private function sendToDevice(
+        string $accessToken,
+        string $projectId,
+        string $targetField,
+        string $targetValue,
+        string $title,
+        string $body,
+        string $type,
+    ): array {
+        try {
+            $response = Http::withToken($accessToken)->timeout(5)->post(
+                'https://fcm.googleapis.com/v1/projects/'.rawurlencode($projectId).'/messages:send',
+                ['message' => [
+                    $targetField => $targetValue,
+                    'notification' => ['title' => $title, 'body' => $body],
+                    'data' => ['type' => $type],
+                    'android' => [
+                        'priority' => 'high',
+                        'notification' => [
+                            'sound' => 'default',
+                            'notification_priority' => 'PRIORITY_MAX',
+                        ],
+                    ],
+                ]]
+            );
+
+            if ($response->successful()) {
+                return ['ok' => true, 'status' => $response->status(), 'error' => null];
+            }
+
+            return [
+                'ok' => false,
+                'status' => $response->status(),
+                'error' => $response->json('error.message') ?? $response->body(),
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'error' => $e->getMessage()];
         }
     }
 }

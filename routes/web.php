@@ -16,6 +16,7 @@ Route::get('/admin-mobile/session', [MobileAdminController::class, 'session']);
 Route::post('/admin-mobile/login', [MobileAdminController::class, 'login'])->middleware('throttle:login');
 Route::middleware('auth')->prefix('admin-mobile')->group(function () {
     Route::get('/chats', [ClientMessageController::class, 'adminIndex']);
+    Route::post('/chats/auth', [ClientMessageController::class, 'adminAuth'])->middleware('throttle:30,1');
     Route::get('/chats/{client}', [ClientMessageController::class, 'adminThread']);
     Route::post('/chats/{client}', [ClientMessageController::class, 'adminStore'])->middleware('throttle:30,1');
     Route::get('/payments', [MobileAdminController::class, 'index']);

@@ -19,6 +19,13 @@ return [
         'service_account_base64' => env('FIREBASE_SERVICE_ACCOUNT_BASE64'),
     ],
 
+    'pusher' => [
+        'app_id' => env('PUSHER_APP_ID'),
+        'key' => env('PUSHER_APP_KEY'),
+        'secret' => env('PUSHER_APP_SECRET'),
+        'cluster' => env('PUSHER_APP_CLUSTER', 'ap1'),
+    ],
+
     'ogami_support' => [
         'email' => env('OGAMI_SUPPORT_EMAIL', 'demesakurtdaryl@gmail.com'),
         'phones' => ['09085292366', '09666591797'],

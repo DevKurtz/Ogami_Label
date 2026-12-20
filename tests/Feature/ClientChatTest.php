@@ -31,4 +31,37 @@ class ClientChatTest extends TestCase
         $this->actingAs($client)->getJson('/api/client-messages')
             ->assertOk()->assertJsonCount(2, 'messages');
     }
+
+    public function test_private_chat_channel_auth_is_isolated(): void
+    {
+        config([
+            'services.pusher.app_id' => '123456',
+            'services.pusher.key' => 'test-key',
+            'services.pusher.secret' => 'test-secret',
+            'services.pusher.cluster' => 'ap1',
+        ]);
+        $client = User::factory()->create();
+        $other = User::factory()->create();
+        $admin = User::factory()->create(['is_admin' => true]);
+
+        $this->actingAs($client)->postJson('/api/client-messages/auth', [
+            'socket_id' => '123.456',
+            'channel_name' => 'private-chat.'.$client->id,
+        ])->assertOk()->assertJsonStructure(['auth']);
+
+        $this->postJson('/api/client-messages/auth', [
+            'socket_id' => '123.456',
+            'channel_name' => 'private-chat.'.$other->id,
+        ])->assertForbidden();
+
+        $this->postJson('/admin-mobile/chats/auth', [
+            'socket_id' => '123.456',
+            'channel_name' => 'private-admin-chats',
+        ])->assertForbidden();
+
+        $this->actingAs($admin)->postJson('/admin-mobile/chats/auth', [
+            'socket_id' => '123.456',
+            'channel_name' => 'private-admin-chats',
+        ])->assertOk()->assertJsonStructure(['auth']);
+    }
 }

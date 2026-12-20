@@ -18,15 +18,34 @@ const plans = [
       benefits: ['Valid for 1 full year', 'One subscription for the company', 'Web and desktop access', 'Higher monthly workbook upload allowance', 'Cancel with a recorded reason'] },
 ];
 const selected = ref(null);
+const warningPlanId = ref(null);
+const warningPlan = computed(() => plans.find(item => item.id === warningPlanId.value));
 const plan = computed(() => plans.find(item => item.id === selected.value));
 const name = ref(props.userName);
 const email = ref(props.userEmail);
+const referenceNumber = ref('');
 const proof = ref(null);
 const proofInput = ref(null);
 const preview = ref('');
 const submission = ref(null);
+const pendingModalDismissed = ref(false);
+const approvedModalOpen = ref(false);
+const submitSuccess = ref('');
 const busy = ref(false);
 const error = ref('');
+
+function choosePlan(planId) {
+    warningPlanId.value = planId;
+}
+function confirmPlanWarning() {
+    if (warningPlanId.value) {
+        selected.value = warningPlanId.value;
+    }
+    warningPlanId.value = null;
+}
+function closePlanWarning() {
+    warningPlanId.value = null;
+}
 async function syncDesktop() {
     busy.value = true;
     error.value = '';
@@ -70,7 +89,15 @@ async function loadSubmission() {
         const result = await paymentRequest('/api/payment-submissions/latest');
         const previous = submission.value?.status;
         submission.value = result.submission;
-        if (previous === 'pending' && submission.value?.status !== 'pending') emit('updated');
+        if (submission.value?.status !== 'pending') {
+            pendingModalDismissed.value = false;
+        }
+        if (previous === 'pending' && submission.value?.status !== 'pending') {
+            emit('updated');
+            if (submission.value?.status === 'approved') {
+                approvedModalOpen.value = true;
+            }
+        }
     } catch (exception) {
         error.value = exception.message;
     } finally {
@@ -78,20 +105,25 @@ async function loadSubmission() {
     }
 }
 async function submitPayment() {
-    if (busy.value || !plan.value || !name.value.trim() || !email.value.trim() || !proof.value) return;
+    if (busy.value || !plan.value || !name.value.trim() || !email.value.trim() || !referenceNumber.value.trim() || !proof.value) return;
     busy.value = true;
     error.value = '';
+    submitSuccess.value = '';
     try {
         const form = new FormData();
         form.append('payer_name', name.value.trim());
         form.append('payer_email', email.value.trim());
+        form.append('reference_number', referenceNumber.value.trim());
         form.append('billing_interval', plan.value.id);
         form.append('proof', proof.value);
         const result = await paymentRequest('/api/payment-submissions', { method: 'POST', body: form });
         submission.value = result.submission;
+        pendingModalDismissed.value = false;
+        submitSuccess.value = `Proof of payment submitted! Submission #${result.submission.id} (Ref: ${result.submission.reference_number}). Please wait while the admin verifies your payment.`;
         if (preview.value) URL.revokeObjectURL(preview.value);
         preview.value = '';
         proof.value = null;
+        referenceNumber.value = '';
         if (proofInput.value) proofInput.value.value = '';
         scheduleRefresh();
     } catch (exception) {
@@ -144,9 +176,19 @@ onBeforeUnmount(() => {
     </div>
     <template v-else>
     <p class="text-slate-600">Choose a billing period, scan the matching QR, then attach your payment receipt.</p>
+    <div v-if="submitSuccess" role="status" class="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-semibold text-emerald-900">
+      ✓ {{ submitSuccess }}
+    </div>
     <div v-if="submission" role="status" class="mt-4 rounded-xl border border-slate-200 bg-white p-4">
-      <p class="font-bold">Payment #{{ submission.id }} · {{ submission.status }}</p>
-      <p class="mt-1 text-sm text-slate-600">{{ submission.status === 'pending' ? 'Your receipt is awaiting admin review.' : submission.status === 'approved' ? 'Payment approved. Company access is active for the selected period.' : 'Payment declined.' }}</p>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="font-bold">Payment #{{ submission.id }} · {{ submission.status }}</p>
+        <button v-if="submission.status === 'pending'" type="button" @click="pendingModalDismissed = false"
+          class="rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-200">
+          View waiting status
+        </button>
+      </div>
+      <p v-if="submission.reference_number" class="mt-1 text-sm font-medium text-slate-700">Reference No.: {{ submission.reference_number }}</p>
+      <p class="mt-1 text-sm text-slate-600">{{ submission.status === 'pending' ? 'Your receipt is awaiting admin review. You will also receive an email update.' : submission.status === 'approved' ? 'Payment approved. Company access is active for the selected period.' : 'Payment declined.' }}</p>
       <p v-if="submission.review_reason" class="mt-1 text-sm text-red-700">Reason: {{ submission.review_reason }}</p>
     </div>
     <p v-if="error" role="alert" class="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">{{ error }}</p>
@@ -172,7 +214,7 @@ onBeforeUnmount(() => {
           Continue with Free
         </button>
       </article>
-      <button v-for="item in plans" :key="item.id" @click="selected = item.id"
+      <button v-for="item in plans" :key="item.id" @click="choosePlan(item.id)"
         class="flex flex-col rounded-2xl border-2 p-6 text-left shadow-sm transition hover:shadow-lg focus-visible:outline-2 focus-visible:outline-blue-500"
         :aria-pressed="selected === item.id"
         :class="[item.id === 'yearly' ? 'border-indigo-700 bg-gradient-to-br from-slate-950 to-indigo-900 text-white' : 'border-blue-600 bg-white text-slate-900', selected === item.id ? 'ring-4 ring-blue-400' : '']">
@@ -216,17 +258,111 @@ onBeforeUnmount(() => {
           <input v-model="email" type="email" placeholder="you@example.com" class="mt-1 block w-full rounded-lg border border-slate-300 p-3 focus:border-blue-600 focus:outline-blue-600" autocomplete="email" />
         </label>
       </div>
+      <label class="mt-4 block text-sm font-semibold">GCash Reference Number
+        <input v-model="referenceNumber" maxlength="64" placeholder="e.g. 1234 567 890123" class="mt-1 block w-full rounded-lg border border-slate-300 p-3 focus:border-blue-600 focus:outline-blue-600" />
+        <span class="mt-1 block text-xs font-normal text-slate-500">Enter the exact reference number shown on your GCash receipt to prevent duplicates and speed up verification.</span>
+      </label>
       <label class="mt-4 block rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm font-semibold">Proof of payment
-        <span class="mt-1 block font-normal text-slate-600">Choose a clear image of your payment receipt.</span>
+        <span class="mt-1 block font-normal text-slate-600">Choose a clear, uncropped image of your payment receipt (JPG, PNG, or WebP, max 2 MB).</span>
         <input ref="proofInput" type="file" accept="image/jpeg,image/png,image/webp" @change="selectProof" class="mt-3 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-blue-100 file:px-4 file:py-2 file:font-semibold file:text-blue-800" />
       </label>
       <img v-if="preview" :src="preview" alt="Proof preview" class="mt-4 max-h-48 rounded-lg" />
-      <button @click="submitPayment" :disabled="busy || activePaid || submission?.status === 'pending' || !name.trim() || !email.trim() || !proof"
+      <button @click="submitPayment" :disabled="busy || activePaid || submission?.status === 'pending' || !name.trim() || !email.trim() || referenceNumber.trim().length < 6 || !proof"
         class="mt-5 rounded-lg bg-blue-700 px-5 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300">
         {{ busy ? 'Submitting…' : 'Submit for confirmation' }}
       </button>
-      <p class="mt-2 text-sm text-slate-500">Your receipt will be sent to the admin for review. Check the status here after submission.</p>
+      <p class="mt-2 text-sm text-slate-500">Your receipt will be sent to the admin for review. Check the status here or in your email after submission.</p>
     </article>
+    <div v-if="warningPlan" role="dialog" aria-modal="true" aria-labelledby="payment-warning-title"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" @click.self="closePlanWarning">
+      <div class="w-full max-w-lg rounded-2xl border border-amber-300 bg-white p-6 shadow-2xl">
+        <div class="flex items-start gap-3">
+          <span class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-amber-100 text-xl font-bold text-amber-800" aria-hidden="true">!</span>
+          <div>
+            <p class="text-xs font-bold uppercase tracking-widest text-amber-700">Important payment reminder</p>
+            <h2 id="payment-warning-title" class="mt-1 text-xl font-bold text-slate-900">Before paying for {{ warningPlan.title }} ({{ warningPlan.price }})</h2>
+          </div>
+        </div>
+        <p class="mt-4 text-sm text-slate-700">
+          Payments are <strong>verified manually</strong> by the admin — access is activated only after the receipt and actual payment are confirmed.
+        </p>
+        <div class="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+          <p class="font-bold">Please contact the admin early before sending payment</p>
+          <p class="mt-1">Developer / Admin: <strong>Kurt Daryl DE Mesa</strong></p>
+          <p class="mt-1 text-xs text-blue-900">Alternative contact — PPC Head: <strong>Domingo De Mesa</strong></p>
+          <p class="mt-2 text-xs text-blue-900">Phone / Email: <a class="underline" href="tel:09085292366">0908 529 2366</a> · <a class="underline" href="tel:09666591797">0966 659 1797</a> · <a class="underline" href="mailto:demesakurtdaryl@gmail.com">demesakurtdaryl@gmail.com</a></p>
+        </div>
+        <div class="mt-4">
+          <p class="text-sm font-bold text-slate-900">Tips for faster approval:</p>
+          <ul class="mt-2 list-disc space-y-1.5 pl-5 text-sm text-slate-700">
+            <li>Confirm the exact <strong>GCash recipient</strong> and <strong>amount ({{ warningPlan.price }})</strong> before sending.</li>
+            <li>Enter the exact <strong>GCash Reference Number</strong> shown on your receipt.</li>
+            <li>Upload a <strong>clear, uncropped screenshot</strong> showing date, time, amount, and reference number.</li>
+            <li>Use a <strong>valid email address</strong> so you receive your confirmation and approval notice.</li>
+            <li>Send a quick heads-up via <strong>Admin chat</strong> after submitting your receipt.</li>
+          </ul>
+        </div>
+        <div class="mt-6 flex flex-wrap justify-end gap-2">
+          <button type="button" @click="closePlanWarning" class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Cancel
+          </button>
+          <button type="button" @click="confirmPlanWarning" class="rounded-lg bg-blue-700 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-800">
+            I understand, proceed to QR
+          </button>
+        </div>
+      </div>
+    </div>
+    <div v-if="submission?.status === 'pending' && !pendingModalDismissed" role="dialog" aria-modal="true" aria-labelledby="pending-approval-title"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+      <div class="w-full max-w-md rounded-2xl border border-blue-200 bg-white p-6 text-center shadow-2xl">
+        <div class="mx-auto h-12 w-12 animate-spin rounded-full border-4 border-blue-200 border-t-blue-700" aria-hidden="true"></div>
+        <h2 id="pending-approval-title" class="mt-4 text-xl font-bold text-slate-900">Waiting for admin approval</h2>
+        <p class="mt-2 text-sm text-slate-600">
+          Your payment submission <strong>#{{ submission.id }}</strong>
+          <template v-if="submission.reference_number"> (Ref: <strong>{{ submission.reference_number }}</strong>)</template>
+          has been received and is being reviewed.
+        </p>
+        <div class="mt-4 rounded-xl bg-slate-50 p-3 text-left text-xs text-slate-700">
+          <p>• This page checks automatically every <strong>15 seconds</strong>.</p>
+          <p class="mt-1">• You will also receive an <strong>email</strong> as soon as your payment is approved or declined.</p>
+          <p class="mt-1">• Need help? Developer / Admin: <strong>Kurt Daryl DE Mesa</strong> (Alt: PPC Head <strong>Domingo De Mesa</strong>).</p>
+        </div>
+        <div class="mt-5 flex flex-wrap justify-center gap-2">
+          <button type="button" @click="loadSubmission" class="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">
+            Check status now
+          </button>
+          <button type="button" @click="pendingModalDismissed = true" class="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Minimize (chat admin)
+          </button>
+        </div>
+      </div>
+    </div>
+    <div v-if="approvedModalOpen && submission?.status === 'approved'" role="dialog" aria-modal="true" aria-labelledby="approved-modal-title"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" @click.self="approvedModalOpen = false">
+      <div class="w-full max-w-md rounded-2xl border border-emerald-300 bg-white p-6 text-center shadow-2xl">
+        <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-emerald-100 text-3xl font-bold text-emerald-700" aria-hidden="true">✓</div>
+        <h2 id="approved-modal-title" class="mt-4 text-2xl font-bold text-slate-900">Payment approved!</h2>
+        <p class="mt-2 text-sm text-slate-600">
+          Your <strong>{{ submission.billing_interval === 'yearly' ? 'Yearly' : 'Monthly' }} tier</strong>
+          subscription (<strong>₱{{ Number(submission.amount).toLocaleString() }}</strong>) is now active.
+        </p>
+        <div class="mt-4 rounded-xl bg-emerald-50 p-3 text-left text-xs text-emerald-950">
+          <p v-if="submission.reference_number">Reference No.: <strong>{{ submission.reference_number }}</strong></p>
+          <p v-if="endsAt" class="mt-1">Active until: <strong>{{ new Date(endsAt).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) }}</strong></p>
+          <p class="mt-1">A confirmation email has also been sent to <strong>{{ submission.payer_email }}</strong>.</p>
+        </div>
+        <div class="mt-5 flex flex-wrap justify-center gap-2">
+          <button type="button" @click="approvedModalOpen = false; emit('back')"
+            class="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
+            Start using paid access
+          </button>
+          <button type="button" @click="approvedModalOpen = false"
+            class="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
     </template>
     <aside v-if="documents.length" class="sticky bottom-3 mt-5 rounded-xl border border-slate-200 bg-white p-4 shadow-md">
       <p class="text-sm font-semibold text-slate-800">Terms and cancellation</p>

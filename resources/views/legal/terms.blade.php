@@ -1,1 +1,23 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local Service Terms · Ogami Label Studio</title><link rel="stylesheet" href="/build/assets/app.css"></head><body class="min-h-screen bg-slate-100 p-6 text-slate-800"><main class="mx-auto max-w-3xl rounded-2xl bg-white p-8 shadow"><a class="text-blue-700" href="/">← Back to the app</a><h1 class="mt-5 text-3xl font-bold">Local Service Terms</h1><p class="mt-2 text-sm text-amber-800">Draft for local evaluation and sandbox only. Not legal advice or a production contract.</p><h2 class="mt-6 text-xl font-semibold">Provider and ownership</h2><p class="mt-2">Ogami Label Studio is operated by its independent software owner. The provider retains the software and source code. The subscribing company retains rights to its own uploaded business data and generated label content.</p><h2 class="mt-6 text-xl font-semibold">Plans and payment test</h2><p class="mt-2">Evaluation prices are ₱1,499 monthly or ₱14,990 yearly. Checkout uses PayMongo test keys only and does not collect real money. Paid access is enabled only after server-side payment verification. This local database does not share access across separate desktop installations.</p><h2 class="mt-6 text-xl font-semibold">Access and cancellation</h2><p class="mt-2">A verified cancellation confirmed by PayMongo immediately ends paid access. The Free plan allows one workbook file per company each month. Existing records remain available for review and export. Open PayMongo invoices may still be collectible; cancellation does not promise a refund.</p><h2 class="mt-6 text-xl font-semibold">Data and availability</h2><p class="mt-2">In desktop mode, data is stored on this device. The company is responsible for device access and backups. No uptime commitment, support response time, retention guarantee or security certification is promised by this draft.</p><h2 class="mt-6 text-xl font-semibold">Support contact</h2><p class="mt-2">Email: demesakurtdaryl@gmail.com · Phone: 09085292366 / 09666591797 · Facebook: Kurt Daryl DE Mesa.</p><h2 class="mt-6 text-xl font-semibold">Before paid use</h2><p class="mt-2">Replace this draft with terms reviewed for the actual provider, company, price, billing, cancellation, refunds, service availability and applicable law before accepting paid subscribers.</p></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Terms of Service · Ogami Label Studio</title>
+    <link rel="stylesheet" href="/build/assets/app.css">
+</head>
+<body class="min-h-screen bg-slate-100 p-6 text-slate-800">
+<main class="mx-auto max-w-3xl rounded-2xl bg-white p-8 shadow">
+    <a class="text-blue-700" href="/">← Back to the app</a>
+    <h1 class="mt-5 text-3xl font-bold">Terms of Service</h1>
+    <h2 class="mt-6 text-xl font-semibold">Software and data ownership</h2>
+    <p class="mt-2">Ogami Label Studio is operated by its owner/developer, Kurt Daryl DE Mesa. The provider retains ownership of the software and source code. Your company retains full ownership of all uploaded Excel workbooks, label designs, and generated label records.</p>
+    <h2 class="mt-6 text-xl font-semibold">Plans and manual payment verification</h2>
+    <p class="mt-2">The Free tier allows one workbook upload per company each month. Paid company subscriptions are ₱1,499 monthly or ₱14,990 yearly via official GCash / InstaPay QR. Paid access activates only after the admin manually verifies your submitted reference number and proof of payment. Plans do not renew automatically.</p>
+    <h2 class="mt-6 text-xl font-semibold">Refunds and expiration</h2>
+    <p class="mt-2">If a submission is declined after review, the admin will share the reason via email and chat. If payment was actually received for a declined or duplicate transaction, the admin will return the payment after verification. Existing label history remains accessible when a subscription expires.</p>
+    <h2 class="mt-6 text-xl font-semibold">Support contact</h2>
+    <p class="mt-2">Developer / Admin: Kurt Daryl DE Mesa (Alternative: PPC Head Domingo De Mesa) · Email: demesakurtdaryl@gmail.com · Phone: 0908 529 2366 / 0966 659 1797.</p>
+</main>
+</body>
+</html>

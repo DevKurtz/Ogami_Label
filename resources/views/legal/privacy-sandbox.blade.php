@@ -3,26 +3,21 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Local Privacy Notice · Ogami Label Studio</title>
+    <title>Privacy Policy · Ogami Label Studio</title>
     <link rel="stylesheet" href="/build/assets/app.css">
 </head>
 <body class="min-h-screen bg-slate-100 p-6 text-slate-800">
 <main class="mx-auto max-w-3xl rounded-2xl bg-white p-8 shadow">
     <a class="text-blue-700" href="/">← Back to the app</a>
-    <h1 class="mt-5 text-3xl font-bold">Local Privacy Notice</h1>
-    <p class="mt-2 text-sm text-amber-800">Draft for local sandbox evaluation only. Complete and review before company deployment.</p>
-    <h2 class="mt-6 text-xl font-semibold">What this local app stores</h2>
-    <p class="mt-2">The app stores account and subscription settings, uploaded workbook row values, label designs, generated label records, checkout attempt IDs, and cancellation reasons/details in its configured database. Desktop mode stores its database and application storage on this device.</p>
-    <h2 class="mt-6 text-xl font-semibold">Purpose and access</h2>
-    <p class="mt-2">Data is used to prepare, display, and export labels and to maintain the local subscription allowance. Signed-in account ownership checks protect workbook records. Anyone with operating-system access to this device or its database may also access locally stored data.</p>
-    <h2 class="mt-6 text-xl font-semibold">Payment data</h2>
-    <p class="mt-2">Sandbox checkout sends the signed-in account name and email to PayMongo to create a test customer. Card details are sent by the browser directly to PayMongo using a public test key; this application server does not receive or save card numbers or CVC. Use only PayMongo test card numbers.</p>
-    <h2 class="mt-6 text-xl font-semibold">Sharing and retention</h2>
-    <p class="mt-2">PayMongo receives test customer and payment-method data to simulate subscription billing. Checkout attempts and cancellation reason records remain in this local database. Export important workbook data and back up the local database.</p>
+    <h1 class="mt-5 text-3xl font-bold">Privacy Policy</h1>
+    <h2 class="mt-6 text-xl font-semibold">Information we store</h2>
+    <p class="mt-2">Ogami Label Studio stores your account details (name, username, email), company subscription status, uploaded workbook data, label designs, generated label records, and support chat messages.</p>
+    <h2 class="mt-6 text-xl font-semibold">Payment submission records</h2>
+    <p class="mt-2">When you submit a paid subscription request, we store your payer name, payer email, GCash Reference Number, selected plan, amount, and proof of payment image solely for manual verification and email updates. We do not ask for or store card numbers, CVCs, or GCash MPINs.</p>
+    <h2 class="mt-6 text-xl font-semibold">Web and desktop storage</h2>
+    <p class="mt-2">On the web portal, data is stored securely in the shared cloud database. On the desktop app, uploaded workbooks and generated label records are stored locally on that device so you can keep working offline.</p>
     <h2 class="mt-6 text-xl font-semibold">Privacy and support contact</h2>
-    <p class="mt-2">Email: demesakurtdaryl@gmail.com · Phone: 09085292366 / 09666591797 · Facebook: Kurt Daryl DE Mesa.</p>
-    <h2 class="mt-6 text-xl font-semibold">Before company deployment</h2>
-    <p class="mt-2">Specify the real controller and processor roles, lawful purposes, data subjects, retention periods, security practices, user rights process, breach handling, and all hosting/payment subprocessors. Obtain appropriate privacy review before handling company or customer personal data.</p>
+    <p class="mt-2">Developer / Admin: Kurt Daryl DE Mesa · Email: demesakurtdaryl@gmail.com · Phone: 0908 529 2366 / 0966 659 1797.</p>
 </main>
 </body>
 </html>

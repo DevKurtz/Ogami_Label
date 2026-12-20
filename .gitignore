@@ -29,3 +29,5 @@
 Homestead.json
 Homestead.yaml
 Thumbs.db
+*-firebase-adminsdk-*.json
+admin-mobile-flutter/ogami-label-f2f0f-*.json

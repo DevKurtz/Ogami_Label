@@ -2,7 +2,7 @@
     "$schema": "https://www.schemastore.org/package.json",
     "name": "ogami-label-studio",
     "private": true,
-    "version": "1.0.9",
+    "version": "1.0.10",
     "description": "Offline desktop label design and PDF export for Ogami workbooks",
     "author": "Ogami Label Studio",
     "type": "module",
@@ -49,6 +49,7 @@
         },
         "files": [
             "desktop/main.cjs",
+            "desktop/preload.cjs",
             "package.json"
         ],
         "extraResources": [
@@ -62,6 +63,8 @@
                     "!.env",
                     "!.env.*",
                     "!desktop/**",
+                    "!admin-mobile-flutter/**",
+                    "!admin-mobile-local/**",
                     "!desktop-release/**",
                     "!release/**",
                     "!.npm-cache/**",
@@ -118,6 +121,7 @@
         "electron@45.5.0": true
     },
     "dependencies": {
-        "electron-updater": "^6.8.11"
+        "electron-updater": "^6.8.11",
+        "pusher-js": "^8.6.0"
     }
 }

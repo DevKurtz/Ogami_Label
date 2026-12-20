@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
@@ -7,36 +7,20 @@ const path = require('node:path');
 
 let server;
 let window;
-let updatePromptOpen = false;
+let portalWindow;
+let localRuntime;
 let updateDownloadRequested = false;
+let updatesInitialized = false;
 
 function setupAutoUpdates() {
-    if (!app.isPackaged) return;
+    if (!app.isPackaged || updatesInitialized) return;
+    updatesInitialized = true;
 
-    autoUpdater.autoDownload = false;
+    autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
 
-    autoUpdater.on('update-available', async (info) => {
-        if (updatePromptOpen || !window || window.isDestroyed()) return;
-        updatePromptOpen = true;
-        try {
-            const result = await dialog.showMessageBox(window, {
-                type: 'info',
-                title: 'Update Available',
-                message: `Ogami Label Studio ${info.version} is available.`,
-                detail: 'Download and install the latest version to get the newest improvements. Your saved workbooks, designs, and local data will remain on this computer. Windows may ask for administrator approval during installation.',
-                buttons: ['Download Update', 'Later'],
-                defaultId: 1,
-                cancelId: 1,
-                noLink: true,
-            });
-            if (result.response === 0) {
-                updateDownloadRequested = true;
-                await autoUpdater.downloadUpdate().catch(() => {});
-            }
-        } finally {
-            updatePromptOpen = false;
-        }
+    autoUpdater.on('update-available', () => {
+        updateDownloadRequested = true;
     });
 
     autoUpdater.on('download-progress', (progress) => {
@@ -154,6 +138,7 @@ async function startLocalApp() {
         });
     });
     const env = localEnvironment(paths, port, getKey(paths.config));
+    localRuntime = { paths, env };
     await runPhp(paths.php, ['artisan', 'migrate', '--force', '--no-interaction'], paths.project, env);
     server = spawn(paths.php, ['-d', `extension_dir=${path.join(path.dirname(paths.php), 'ext')}`, 'artisan', 'serve', '--host=127.0.0.1', `--port=${port}`], {
         cwd: paths.project, env, windowsHide: true, stdio: 'ignore',
@@ -178,17 +163,60 @@ async function createWindow() {
             icon: app.isPackaged
                 ? path.join(process.resourcesPath, 'ogami-icon.ico')
                 : path.join(__dirname, 'assets', 'ogami-icon.ico'),
-            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+            webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
         });
         window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         await window.loadURL(url);
-        setupAutoUpdates();
     } catch (error) {
         dialog.showErrorBox('Ogami Label Studio could not start', error.message);
         app.quit();
     }
 }
 
+ipcMain.on('ogami:quit', () => app.quit());
+ipcMain.on('ogami:ready', () => setupAutoUpdates());
+function paymentPortalUrl() {
+    const url = new URL(process.env.OGAMI_PORTAL_URL || 'https://ogami-label.vercel.app');
+    if (url.protocol !== 'https:') throw new Error('The payment portal must use HTTPS.');
+    return url;
+}
+
+ipcMain.handle('ogami:payment-portal', async () => {
+    const url = paymentPortalUrl();
+    if (portalWindow && !portalWindow.isDestroyed()) {
+        portalWindow.focus();
+        return;
+    }
+    portalWindow = new BrowserWindow({
+        parent: window, width: 1150, height: 850, title: 'Ogami payment portal',
+        webPreferences: { partition: 'persist:ogami-portal', contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    portalWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    portalWindow.webContents.on('will-navigate', (event, target) => {
+        if (new URL(target).origin !== url.origin) event.preventDefault();
+    });
+    const closed = new Promise(resolve => portalWindow.once('closed', () => { portalWindow = null; resolve(); }));
+    await portalWindow.loadURL(url.toString());
+    await closed;
+});
+
+ipcMain.handle('ogami:sync-subscription', async () => {
+    if (!localRuntime) throw new Error('The local workspace is not ready.');
+    const url = new URL('/api/subscription', paymentPortalUrl());
+    const portalSession = session.fromPartition('persist:ogami-portal');
+    const response = await portalSession.fetch(url.toString(), {
+        headers: { Accept: 'application/json' }, credentials: 'include', redirect: 'manual', cache: 'no-store',
+    });
+    if (response.status === 401 || response.status >= 300 && response.status < 400) {
+        throw new Error('Sign in to the payment portal first.');
+    }
+    if (!response.ok) throw new Error('The payment portal could not be reached.');
+    const data = await response.json();
+    const encoded = Buffer.from(JSON.stringify(data)).toString('base64');
+    const { paths, env } = localRuntime;
+    await runPhp(paths.php, ['artisan', 'ogami:sync-desktop-subscription', encoded, '--no-interaction'], paths.project, env);
+    return { active_paid: data.active_paid === true };
+});
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => { if (server && server.exitCode === null) server.kill(); });

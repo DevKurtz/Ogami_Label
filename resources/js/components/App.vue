@@ -63,13 +63,37 @@ const userName = document.querySelector('meta[name="user-name"]')?.content ?? ''
 const userEmail = document.querySelector('meta[name="user-email"]')?.content ?? '';
 const subscription = ref(null);
 const subscriptionPage = ref(false);
+const subscriptionBadge = computed(() => {
+    if (!subscription.value?.active_paid) {
+        return { label: 'Free tier', classes: 'bg-slate-100 text-slate-600 border-slate-200' };
+    }
+    const isYearly = subscription.value.billing_interval === 'yearly';
+    return {
+        label: isYearly ? 'Yearly tier' : 'Monthly tier',
+        classes: isYearly
+            ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+            : 'bg-blue-100 text-blue-800 border-blue-200',
+    };
+});
 const checkoutBusy = ref(false);
 const cancellationBusy = ref(false);
 const documentsModalOpen = ref(false);
 const legalDocumentTab = ref('terms');
 const viewedLegalDocuments = ref({ terms: false, privacy: false, cancellation: false });
 const termsAccepted = ref(false);
-const canAcceptDocuments = computed(() => termsAccepted.value && Object.values(viewedLegalDocuments.value).every(Boolean));
+const viewedLegalCount = computed(() => Object.values(viewedLegalDocuments.value).filter(Boolean).length);
+const allLegalDocumentsViewed = computed(() => subscription.value?.documents?.every(doc => viewedLegalDocuments.value[doc.id]) ?? false);
+const nextUnviewedLegalDocument = computed(() => subscription.value?.documents?.find(doc => !viewedLegalDocuments.value[doc.id]) ?? null);
+const canAcceptDocuments = computed(() => termsAccepted.value && allLegalDocumentsViewed.value);
+function openLegalDocument(id) {
+    legalDocumentTab.value = id;
+    viewedLegalDocuments.value[id] = true;
+}
+function goToNextLegalDocument() {
+    if (nextUnviewedLegalDocument.value) {
+        openLegalDocument(nextUnviewedLegalDocument.value.id);
+    }
+}
 const companyNameDraft = ref('');
 const desktopMode = document.querySelector('meta[name="desktop-mode"]')?.content === 'true';
 const desktopInstallerUrl = document.querySelector('meta[name="desktop-installer-url"]')?.content ?? '';
@@ -1100,29 +1124,82 @@ onBeforeUnmount(() => {
     <ClientChat v-if="!desktopMode" />
     <div v-if="documentsModalOpen && subscription" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 p-4" role="dialog" aria-modal="true" aria-labelledby="legal-title">
       <section class="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        <header class="border-b p-6"><p class="text-xs font-bold uppercase tracking-wider text-blue-700">Before continuing</p><h1 id="legal-title" class="mt-1 text-2xl font-bold">Review and accept the service documents</h1><p class="mt-1 text-sm text-slate-600">You need to accept each current document version to use the label system.</p></header>
-        <nav class="flex gap-2 overflow-x-auto border-b px-6 pt-3"><button v-for="doc in subscription.documents" :key="doc.id" @click="legalDocumentTab=doc.id; viewedLegalDocuments[doc.id]=true" class="whitespace-nowrap rounded-t-lg px-4 py-2 text-sm font-semibold" :class="legalDocumentTab===doc.id?'bg-blue-50 text-blue-800':'text-slate-500 hover:bg-slate-50'">{{ doc.title }} {{ viewedLegalDocuments[doc.id]?'✓':'' }}</button></nav>
+        <header class="border-b bg-slate-50 p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs font-bold uppercase tracking-wider text-blue-700">Before continuing</p>
+            <span class="rounded-full px-3 py-1 text-xs font-bold"
+              :class="allLegalDocumentsViewed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'">
+              {{ viewedLegalCount }} / {{ subscription.documents.length }} reviewed {{ allLegalDocumentsViewed ? '✓' : '' }}
+            </span>
+          </div>
+          <h1 id="legal-title" class="mt-1 text-2xl font-bold text-slate-900">Review and accept our service policies</h1>
+          <p class="mt-1 text-sm text-slate-600">Please review all <strong>{{ subscription.documents.length }} tabs</strong> below before accepting. You only need to accept this once for the current version.</p>
+        </header>
+        <nav class="flex gap-2 overflow-x-auto border-b bg-white px-6 pt-3" aria-label="Service policy documents">
+          <button v-for="(doc, index) in subscription.documents" :key="doc.id" type="button"
+            @click="openLegalDocument(doc.id)"
+            class="flex items-center gap-2 whitespace-nowrap rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold transition"
+            :class="legalDocumentTab===doc.id ? 'border-blue-700 bg-blue-50 text-blue-800' : 'border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-700'">
+            <span>{{ index + 1 }}. {{ doc.title }}</span>
+            <span v-if="viewedLegalDocuments[doc.id]" class="grid h-5 w-5 place-items-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-800" aria-label="Reviewed">✓</span>
+            <span v-else class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">Unread</span>
+          </button>
+        </nav>
         <article class="min-h-0 flex-1 overflow-y-auto p-6 text-sm leading-6 text-slate-700">
-          <template v-if="legalDocumentTab==='terms'"><h2 class="text-lg font-bold text-slate-900">Terms of Service · local sandbox draft</h2><p class="mt-3">Ogami Label Studio is software provided by its independent owner. The provider retains ownership of the software and source code. The client company retains ownership of its uploaded business data and generated label content.</p><p class="mt-3">Evaluation prices are ₱1,499 monthly or ₱14,990 yearly, billed at the displayed interval. One company subscription is intended for the client company. Production cross-device access requires a shared trusted server; this local desktop database is not synchronized across installations.</p><p class="mt-3">Sandbox payments use PayMongo test keys and do not collect real money. Paid access begins only after the server verifies PayMongo's payment status. A confirmed cancellation ends paid access immediately; Free permits one workbook upload per company each month. Existing records are not deleted merely because access changes.</p><p class="mt-3">This is an evaluation draft, not a final paid-service contract or legal advice. Production requires final provider/company identity, taxes, renewal, dispute, support, refund and liability terms and professional review.</p></template>
-          <template v-else-if="legalDocumentTab==='privacy'"><h2 class="text-lg font-bold text-slate-900">Privacy Policy · local evaluation draft</h2><p class="mt-3">The system stores account and company details, subscription state, uploaded workbook row values, label designs, generated records, checkout attempt IDs, and cancellation reasons/details to provide label generation and usage tracking.</p><p class="mt-3">On this current local desktop build, data is stored in the app's local database on each device. Device users with operating-system access may access those files. The records are not currently synchronized between desktop installations or shared with the web app.</p><p class="mt-3">Sandbox checkout sends the signed-in account name and email to PayMongo to create a test customer. Card details are sent by this browser directly to PayMongo using a public test key; this app server does not receive or save the card number or CVC. Use only PayMongo test card numbers.</p><p class="mt-3">For privacy and support questions, contact demesakurtdaryl@gmail.com, 09085292366 / 09666591797, or Facebook: Kurt Daryl DE Mesa.</p><p class="mt-3">The production policy must identify the data controller and processor, lawful purpose, retention, security safeguards, user rights process, breach contact, and any hosting or payment subprocessors. Avoid uploading personal or confidential data during this local evaluation unless authorized.</p></template>
-          <template v-else><h2 class="text-lg font-bold text-slate-900">Cancellation and Refund Policy · local sandbox draft</h2><p class="mt-3">The company account owner can cancel a verified subscription from this page. A reason is recorded for support and audit purposes. Once PayMongo confirms cancellation, paid access ends immediately and Free access rules apply. Existing open PayMongo invoices may remain collectible.</p><p class="mt-3">Cancellation does not automatically mean a refund. Duplicate charges and billing disputes must be handled under PayMongo procedures and the final reviewed production policy. The local sandbox makes no real charge.</p><p class="mt-3">Company records are not automatically erased on cancellation. Export important data before requesting account closure; the final retention and deletion schedule must be published before production.</p></template>
-          <p class="mt-5 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">Local prototype draft · version {{ subscription.terms_version }}. These documents need business details and professional review before becoming paid-service contracts.</p>
+          <template v-if="legalDocumentTab==='terms'">
+            <h2 class="text-lg font-bold text-slate-900">Terms of Service</h2>
+            <p class="mt-3"><strong>1. Software and data ownership.</strong> Ogami Label Studio is operated by its owner/developer, Kurt Daryl DE Mesa. The software and source code remain the property of the provider. Your company retains full ownership of all uploaded Excel workbooks, label designs, and generated label records.</p>
+            <p class="mt-3"><strong>2. Plans and pricing.</strong> You may use the <strong>Free tier</strong> (1 workbook upload per company each month) or upgrade to a paid company subscription: <strong>Monthly tier (₱1,499 / month)</strong> or <strong>Yearly tier (₱14,990 / year)</strong>. Paid plans do not renew automatically.</p>
+            <p class="mt-3"><strong>3. Manual payment verification.</strong> Paid subscriptions are paid via the official GCash / InstaPay QR shown inside the app. You must submit your payer name, email, exact GCash Reference Number, and a clear proof of payment image. Paid access activates only after the admin manually verifies and approves your payment.</p>
+            <p class="mt-3"><strong>4. Subscription duration and history.</strong> Paid access lasts for exactly one month or one year from the approval date. When a paid period ends, the account returns to the Free tier. Your previously generated labels and upload history remain saved and accessible.</p>
+            <p class="mt-3"><strong>5. Acceptable use and support.</strong> Duplicate reference numbers, altered screenshots, or unauthorized access attempts may be declined or suspended. For urgent payment or system concerns, contact <strong>Developer / Admin: Kurt Daryl DE Mesa</strong> (Alternative: <strong>PPC Head Domingo De Mesa</strong>) at 0908 529 2366 / 0966 659 1797 or demesakurtdaryl@gmail.com.</p>
+          </template>
+          <template v-else-if="legalDocumentTab==='privacy'">
+            <h2 class="text-lg font-bold text-slate-900">Privacy Policy</h2>
+            <p class="mt-3"><strong>1. Information we store.</strong> To operate Ogami Label Studio, we store your account details (name, username, email), company subscription status, uploaded workbook data, label designs, generated label records, and support chat messages.</p>
+            <p class="mt-3"><strong>2. Payment submission records.</strong> When you submit a paid subscription request, we store your payer name, payer email, GCash Reference Number, selected plan, amount, and uploaded proof of payment image solely for manual verification, audit history, and email updates. We do <strong>not</strong> ask for or store card numbers, CVCs, or GCash MPINs.</p>
+            <p class="mt-3"><strong>3. Web and desktop storage.</strong> On the web portal, data is stored securely in the shared cloud database. On the desktop app, uploaded workbooks and generated label records are stored locally on that device so you can keep working offline.</p>
+            <p class="mt-3"><strong>4. Notifications and communication.</strong> Your submitted email address is used to send payment confirmation, approval, and decline notices. Chat messages are shared only between your signed-in account and the system admin.</p>
+            <p class="mt-3"><strong>5. Contact for privacy concerns.</strong> For data export, correction, or privacy requests, contact <strong>Developer / Admin: Kurt Daryl DE Mesa</strong> at demesakurtdaryl@gmail.com or 0908 529 2366 / 0966 659 1797.</p>
+          </template>
+          <template v-else>
+            <h2 class="text-lg font-bold text-slate-900">Cancellation and Refund Policy</h2>
+            <p class="mt-3"><strong>1. No automatic charges.</strong> Because payments are made manually through GCash / InstaPay QR, there are no recurring automatic deductions. Simply choose not to submit a new payment if you do not wish to renew.</p>
+            <p class="mt-3"><strong>2. Declined payments and refunds.</strong> If your payment submission is declined after review, the admin will send you the reason via email and in-app chat. If funds were actually received for a declined or duplicate transaction, the admin is committed to returning the payment to your original account after verification.</p>
+            <p class="mt-3"><strong>3. Before paying.</strong> To avoid delays or incorrect transfers, please contact the admin early (<strong>Developer / Admin: Kurt Daryl DE Mesa</strong>, or alternative <strong>PPC Head Domingo De Mesa</strong>), verify the exact recipient and amount, and upload a clear, uncropped screenshot with the exact GCash Reference Number.</p>
+            <p class="mt-3"><strong>4. After a subscription ends.</strong> Existing label history and saved designs are not deleted when a subscription expires or is not renewed. Only new monthly workbook uploads follow Free tier limits.</p>
+          </template>
         </article>
-        <footer class="border-t bg-slate-50 p-5"><label class="flex items-start gap-3 text-sm"><input v-model="termsAccepted" type="checkbox" class="mt-1"/><span>I have read and agree to the Terms of Service, Privacy Policy, and Cancellation and Refund Policy shown above.</span></label><p v-if="!Object.values(viewedLegalDocuments).every(Boolean)" class="mt-2 text-xs text-amber-800">Open each document tab before accepting.</p><div class="mt-4 flex flex-wrap justify-between gap-3"><button @click="declineDocuments" class="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700">Decline and exit</button><button :disabled="!canAcceptDocuments" @click="acceptLocalTerms" class="rounded-lg bg-blue-700 px-5 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">Accept and continue</button></div></footer>
+        <footer class="border-t bg-slate-50 p-5">
+          <div v-if="nextUnviewedLegalDocument" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+            <span>Please read <strong>{{ nextUnviewedLegalDocument.title }}</strong> to unlock acceptance ({{ viewedLegalCount }}/{{ subscription.documents.length }} reviewed).</span>
+            <button type="button" @click="goToNextLegalDocument" class="rounded-lg bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-700">
+              Next: {{ nextUnviewedLegalDocument.title }} →
+            </button>
+          </div>
+          <label class="flex items-start gap-3 text-sm" :class="!allLegalDocumentsViewed ? 'opacity-60' : ''">
+            <input v-model="termsAccepted" :disabled="!allLegalDocumentsViewed" type="checkbox" class="mt-1"/>
+            <span>I have read and agree to the <strong>Terms of Service</strong>, <strong>Privacy Policy</strong>, and <strong>Cancellation and Refund Policy</strong>.</span>
+          </label>
+          <div class="mt-4 flex flex-wrap justify-between gap-3">
+            <button type="button" @click="declineDocuments" class="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-white">Decline and exit</button>
+            <button type="button" :disabled="!canAcceptDocuments" @click="acceptLocalTerms" class="rounded-lg bg-blue-700 px-5 py-2 font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-40">Accept and continue</button>
+          </div>
+        </footer>
       </section>
     </div>
     <template v-if="subscriptionPage && subscription">
       <ManualPayment :documents="subscription.documents" :ends-at="subscription.ends_at"
         :desktop-mode="desktopMode" :active-paid="subscription.active_paid" :user-name="userName" :user-email="userEmail"
         @updated="loadSubscription" @back="enterLabelSystem"
-        @document="id => { legalDocumentTab=id; documentsModalOpen=true; termsAccepted=Boolean(subscription.terms_accepted_at); }" />
+        @document="id => { openLegalDocument(id); documentsModalOpen=true; termsAccepted=Boolean(subscription.terms_accepted_at); }" />
     </template>
     <template v-else>
     <header class="sticky top-0 z-10 border-b border-slate-200 bg-white">
       <div class="mx-auto flex h-16 max-w-7xl items-center gap-9 px-5">
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap text-lg font-extrabold"><img :src="'/ogami-mark.svg'" alt="" class="h-9 w-9"/><span>OGAMI <span class="text-blue-600">LABEL STUDIO</span></span></div>
         <nav class="flex h-full gap-2">
-          <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button><button @click="subscriptionPage=true; loadSubscription()" class="border-b-2 px-4 font-semibold text-indigo-700">Subscription</button>
+          <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button><button @click="subscriptionPage=true; loadSubscription()" class="flex items-center gap-2 border-b-2 border-transparent px-4 font-semibold text-indigo-700"><span>Subscription</span><span v-if="subscription" class="rounded-full border px-2 py-0.5 text-[11px] font-bold" :class="subscriptionBadge.classes">{{ subscriptionBadge.label }}</span></button>
         </nav>
         <div class="ml-auto flex items-center gap-3 text-xs text-slate-500"><span v-if="desktopMode" class="rounded-full bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">Offline · saved on this device</span><template v-else><a v-if="desktopInstallerUrl" :href="desktopInstallerUrl" download target="_blank" rel="noopener noreferrer" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-indigo-800 hover:bg-indigo-100">Download desktop app</a><button v-else type="button" disabled title="Set the desktop installer download URL to publish this download." class="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-400">Desktop app · preparing</button><span>{{ userName }}</span><button @click="logout" class="rounded-lg border border-slate-300 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">Sign out</button></template></div>
       </div>
