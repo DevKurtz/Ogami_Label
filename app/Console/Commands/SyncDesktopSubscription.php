@@ -3,9 +3,11 @@
 namespace App\Console\Commands;
 
 use App\Models\CompanySubscription;
+use App\Models\User;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 
 class SyncDesktopSubscription extends Command
 {
@@ -30,6 +32,10 @@ class SyncDesktopSubscription extends Command
             'monthly_limit' => ['required', 'integer', 'min:1'],
             'starts_at' => ['nullable', 'date'],
             'ends_at' => ['nullable', 'date'],
+            'terms_accepted_at' => ['nullable', 'date'],
+            'terms_version' => ['nullable', 'string', 'max:64'],
+            'user_name' => ['nullable', 'string', 'max:160'],
+            'user_email' => ['nullable', 'email', 'max:255'],
         ]);
         if ($validator->fails() || ($data['active_paid'] && empty($data['ends_at']))) {
             return self::FAILURE;
@@ -51,6 +57,27 @@ class SyncDesktopSubscription extends Command
             'paymongo_subscription_id' => null,
             'paymongo_customer_id' => null,
         ])->save();
+
+        if (! empty($data['terms_accepted_at']) || ! empty($data['terms_version']) || ! empty($data['user_name'])) {
+            $localUser = User::query()->firstOrCreate(
+                ['email' => 'desktop@ogami.local'],
+                ['name' => 'Local workspace', 'password' => Str::random(64), 'email_verified_at' => now()],
+            );
+            $updates = [];
+            if (! empty($data['user_name'])) {
+                $updates['name'] = $data['user_name'];
+            }
+            if (! empty($data['terms_accepted_at'])) {
+                $updates['terms_accepted_at'] = Carbon::parse($data['terms_accepted_at']);
+            }
+            if (! empty($data['terms_version'])) {
+                $updates['terms_version'] = $data['terms_version'];
+            }
+            if ($updates !== []) {
+                $localUser->forceFill($updates)->save();
+            }
+        }
+
         return self::SUCCESS;
     }
 }

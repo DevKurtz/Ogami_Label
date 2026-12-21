@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\PaymongoWebhookController;
 use App\Http\Controllers\MobileAdminController;
+use App\Http\Controllers\DesktopAuthController;
 use App\Http\Controllers\ClientMessageController;
 
 Route::post('/webhooks/paymongo', PaymongoWebhookController::class)->middleware('throttle:60,1')->name('webhooks.paymongo');
@@ -11,6 +12,10 @@ Route::post('/webhooks/paymongo', PaymongoWebhookController::class)->middleware(
 Route::get('/login', [LoginController::class, 'show'])->name('login');
 Route::post('/login', [LoginController::class, 'login'])->middleware('throttle:login')->name('login.submit');
 Route::post('/logout', [LoginController::class, 'logout'])->middleware('auth')->name('logout');
+
+Route::get('/desktop-auth/session', [DesktopAuthController::class, 'session']);
+Route::post('/desktop-auth/login', [DesktopAuthController::class, 'login'])->middleware('throttle:login');
+Route::post('/desktop-auth/logout', [DesktopAuthController::class, 'logout']);
 
 Route::get('/admin-mobile/session', [MobileAdminController::class, 'session']);
 Route::post('/admin-mobile/login', [MobileAdminController::class, 'login'])->middleware('throttle:login');
