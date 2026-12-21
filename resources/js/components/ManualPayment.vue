@@ -59,9 +59,9 @@ async function syncDesktop() {
     }
 }
 async function openPortal() {
+    error.value = '';
     try {
         await window.ogamiDesktop.openPaymentPortal();
-        await syncDesktop();
     } catch (exception) {
         error.value = exception.message;
     }
@@ -162,14 +162,28 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="mx-auto max-w-5xl px-5 py-8">
-    <div class="mb-5 flex items-center justify-between">
-      <h1 class="text-3xl font-bold">Company subscription</h1>
-      <button @click="emit('back')" class="rounded-lg border border-slate-300 px-4 py-2">Back</button>
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+      <div class="flex items-center gap-3">
+        <img :src="'/ogami-mark.svg'" alt="Ogami" class="h-12 w-12 shrink-0" />
+        <div>
+          <p class="text-lg font-extrabold tracking-tight text-slate-950">OGAMI <span class="text-blue-700">LABEL STUDIO</span></p>
+          <p class="text-sm text-slate-500">Company subscription</p>
+        </div>
+      </div>
+      <button type="button" @click="emit('back')" aria-label="Back to Upload"
+        class="inline-flex min-h-11 items-center gap-2 rounded-xl bg-blue-700 px-5 py-3 font-bold text-white shadow-sm transition hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M19 12H5m0 0 7-7m-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Back to Upload</span>
+      </button>
     </div>
+    <h1 class="mb-5 text-3xl font-bold">Company subscription</h1>
     <div v-if="desktopMode" class="rounded-xl border border-blue-200 bg-blue-50 p-5">
       <p class="font-bold text-blue-950">Online payment portal</p>
-      <p class="mt-1 text-sm text-slate-700">Sign in to the web portal to submit a receipt and check its approval status.</p>
-      <button @click="openPortal" class="mt-4 rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white">Open payment portal</button>
+      <p class="mt-1 text-sm text-slate-700">Open the portal in your default browser to submit a receipt and check its approval status.</p>
+      <p class="mt-1 text-sm text-emerald-800">Sign in on each device with the same Ogami account. Approved company access syncs automatically on every online device, usually within 30 seconds.</p>
+      <button @click="openPortal" class="mt-4 rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white">Open Payment Portal</button>
       <button @click="syncDesktop" :disabled="busy" class="ml-2 mt-4 rounded-lg border border-blue-700 px-4 py-3 font-semibold text-blue-800">Sync payment status</button>
       <p v-if="activePaid" class="mt-3 text-sm font-semibold text-emerald-800">Company access is active{{ endsAt ? ' until ' + new Date(endsAt).toLocaleDateString() : '' }}.</p>
       <p v-if="error" role="alert" class="mt-3 text-sm text-red-800">{{ error }}</p>

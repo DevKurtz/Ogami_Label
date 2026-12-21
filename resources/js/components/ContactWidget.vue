@@ -1,11 +1,45 @@
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import { onMounted, onBeforeUnmount, ref } from 'vue';
+import { handleMessageEnter } from '../messageInput.js';
 const open = ref(false);
 const online = ref(navigator.onLine);
 const draft = ref('');
+const busy = ref(false);
+const status = ref('');
+const error = ref('');
+const desktop = Boolean(window.ogamiDesktop?.sendSupportMessage);
 const refresh = () => { online.value = navigator.onLine; };
-const emailLink = computed(() => 'mailto:demesakurtdaryl@gmail.com?subject=' +
-  encodeURIComponent('Ogami Label Studio support') + '&body=' + encodeURIComponent(draft.value));
+
+async function send() {
+  const message = draft.value.trim();
+  if (!online.value || busy.value || !message) return;
+  busy.value = true;
+  status.value = '';
+  error.value = '';
+  try {
+    if (desktop) {
+      await window.ogamiDesktop.sendSupportMessage(message);
+    } else {
+      const response = await fetch('/api/client-messages', {
+        method: 'POST', credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json', 'Content-Type': 'application/json',
+          'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content ?? '',
+        },
+        body: JSON.stringify({ body: message }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message ?? 'Could not send your message.');
+    }
+    if (draft.value.trim() === message) draft.value = '';
+    status.value = 'Message sent to support.';
+  } catch (exception) {
+    error.value = exception.message || 'Could not send your message.';
+  } finally {
+    busy.value = false;
+  }
+}
+
 onMounted(() => {
   window.addEventListener('online', refresh);
   window.addEventListener('offline', refresh);
@@ -21,14 +55,19 @@ onBeforeUnmount(() => {
     <section v-if="open" id="contact-panel" aria-label="Contact support"
       class="w-[min(340px,calc(100vw-40px))] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
       <h2 class="font-bold text-slate-900">Contact Ogami support</h2>
-      <p v-if="!online" role="status" class="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Internet is required to contact support.</p>
-      <template v-else>
-        <p class="mt-1 text-sm text-slate-600">Prepare an email to the system owner.</p>
+      <p v-if="!online" role="status" class="mt-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Connect to the internet to send a message.</p>
+      <template>
+        <p class="mt-1 text-sm text-slate-600">Send a message directly to Ogami support.</p>
         <label class="mt-3 block text-sm font-medium">Message
-          <textarea v-model="draft" rows="4" placeholder="How can we help?"
+          <textarea v-model="draft" rows="4" maxlength="2000" placeholder="How can we help?" @keydown.enter="handleMessageEnter($event, send)"
             class="mt-1 w-full rounded-lg border border-slate-300 p-3"></textarea>
         </label>
-        <a :href="emailLink" class="mt-2 block rounded-lg bg-blue-700 px-4 py-2 text-center font-semibold text-white">Open email app</a>
+        <div class="mt-2">
+          <button type="button" @click="send" :disabled="!online || busy || !draft.trim()"
+            class="block w-full rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{{ busy ? 'Sending…' : 'Send' }}</button>
+        </div>
+        <p v-if="status" role="status" class="mt-2 text-sm text-emerald-800">{{ status }}</p>
+        <p v-if="error" role="alert" class="mt-2 text-sm text-red-800">{{ error }}</p>
       </template>
     </section>
     <button type="button" @click="open = !open" :aria-expanded="open" aria-controls="contact-panel"

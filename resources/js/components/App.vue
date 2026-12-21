@@ -7,6 +7,7 @@ import ConnectionNotice from './ConnectionNotice.vue';
 import ContactWidget from './ContactWidget.vue';
 import ClientChat from './ClientChat.vue';
 import ManualPayment from './ManualPayment.vue';
+import { resolveLandingPage } from '../landingPage.js';
 
 const toast = Swal.mixin({
     toast: true,
@@ -62,7 +63,10 @@ const deleteEnabled = ref(false);
 const userName = document.querySelector('meta[name="user-name"]')?.content ?? '';
 const userEmail = document.querySelector('meta[name="user-email"]')?.content ?? '';
 const subscription = ref(null);
-const subscriptionPage = ref(false);
+const subscriptionPage = ref(true);
+const initializing = ref(true);
+const subscriptionLoadError = ref('');
+let pendingLandingPage = null;
 const subscriptionBadge = computed(() => {
     if (!subscription.value?.active_paid) {
         return { label: 'Free tier', classes: 'bg-slate-100 text-slate-600 border-slate-200' };
@@ -330,18 +334,36 @@ async function request(url, options = {}) {
     return body;
 }
 async function loadSubscription() {
+    subscriptionLoadError.value = '';
     try {
         subscription.value = await request('/api/subscription');
         companyNameDraft.value = subscription.value.company === 'Ogami Local Workspace' ? '' : subscription.value.company;
         termsAccepted.value = Boolean(subscription.value.terms_accepted_at);
-    } catch {}
+        return subscription.value;
+    } catch (exception) {
+        subscriptionLoadError.value = exception.message || 'Could not load your subscription.';
+        return null;
+    }
 }
 async function saveCompanyProfile() {
     try { await request('/api/subscription/profile', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ company_name: companyNameDraft.value }) }); await loadSubscription(); await notify('success', 'Company profile saved'); }
     catch (exception) { await notify('error', 'Could not save', exception.message); }
 }
 async function acceptLocalTerms() {
-    try { await request('/api/subscription/terms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true, document_versions: { terms: subscription.value.terms_version, privacy: subscription.value.terms_version, cancellation: subscription.value.terms_version } }) }); await loadSubscription(); documentsModalOpen.value = false; subscriptionPage.value = true; await notify('success', 'Document acceptance recorded'); }
+    try {
+        await request('/api/subscription/terms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true, document_versions: { terms: subscription.value.terms_version, privacy: subscription.value.terms_version, cancellation: subscription.value.terms_version } }) });
+        const updated = await loadSubscription();
+        if (!updated) throw new Error(subscriptionLoadError.value);
+        documentsModalOpen.value = false;
+        if (pendingLandingPage) {
+            const landing = pendingLandingPage;
+            pendingLandingPage = null;
+            await showLandingPage(landing);
+        } else {
+            subscriptionPage.value = true;
+        }
+        await notify('success', 'Document acceptance recorded');
+    }
     catch (exception) { await notify('error', 'Could not record acceptance', exception.message); }
 }
 function declineDocuments() {
@@ -355,7 +377,52 @@ async function enterLabelSystem() {
     try { await refreshBatches(); } catch (exception) { error.value = exception.message; notify('error', 'Could not load History', exception.message); }
     finally { historyLoading.value = false; }
     try { deleteEnabled.value = (await request('/api/delete-status')).enabled; } catch { deleteEnabled.value = false; }
-    window.ogamiDesktop?.ready();
+}
+
+async function returnToUpload() {
+    activePage.value = 'upload';
+    await enterLabelSystem();
+}
+
+async function showLandingPage(page) {
+    if (page === 'subscription') {
+        subscriptionPage.value = true;
+        return;
+    }
+    if (desktopMode || activePage.value !== 'history') activePage.value = 'upload';
+    await enterLabelSystem();
+}
+
+async function handlePaymentUpdated() {
+    const wasPaid = Boolean(subscription.value?.active_paid);
+    const updated = await loadSubscription();
+    if (!wasPaid && updated?.active_paid && subscriptionPage.value && !documentsModalOpen.value) {
+        activePage.value = 'upload';
+        const entering = enterLabelSystem();
+        notify('success', 'Subscription approved!', `Your ${updated.billing_interval === 'yearly' ? 'Yearly' : 'Monthly'} tier is now active.`);
+        await entering;
+    }
+}
+
+async function initializeWorkspace() {
+    initializing.value = true;
+    const current = await loadSubscription();
+    if (!current) { initializing.value = false; return; }
+    const params = new URLSearchParams(window.location.search);
+    const paymentAttempt = params.get('payment_attempt');
+    if (paymentAttempt) {
+        window.history.replaceState({}, '', window.location.pathname);
+        await confirmSandboxCheckout(paymentAttempt);
+    }
+    const landing = resolveLandingPage(subscription.value, params.get('page'));
+    if (subscription.value?.needs_acceptance) {
+        pendingLandingPage = landing;
+        viewedLegalDocuments.value.terms = true;
+        documentsModalOpen.value = true;
+    } else {
+        await showLandingPage(landing);
+    }
+    initializing.value = false;
 }
 async function startSandboxCheckout(interval) {
     if (!subscription.value?.payment_configured || checkoutBusy.value) return;
@@ -843,6 +910,10 @@ async function deleteRecord(record) {
     finally { deletingId.value = null; }
 }
 function logout() {
+    if (desktopMode && window.ogamiDesktop?.logout) {
+        window.ogamiDesktop.logout();
+        return;
+    }
     const form = document.createElement('form');
     form.method = 'POST';
     form.action = '/logout';
@@ -1080,16 +1151,14 @@ async function downloadBatchPdf(batch = selectedBatch.value) {
     }
 }
 
+let unsubscribeDesktopSync = null;
 onMounted(async () => {
     window.addEventListener('keydown', handleDesignShortcut);
-    await loadSubscription();
-    const paymentAttempt = new URLSearchParams(window.location.search).get('payment_attempt');
-    if (paymentAttempt) {
-        window.history.replaceState({}, '', window.location.pathname);
-        await confirmSandboxCheckout(paymentAttempt);
+    if (desktopMode && window.ogamiDesktop?.onSubscriptionUpdated) {
+        unsubscribeDesktopSync = window.ogamiDesktop.onSubscriptionUpdated(handlePaymentUpdated);
     }
-    if (subscription.value?.needs_acceptance) { viewedLegalDocuments.value.terms = true; documentsModalOpen.value = true; }
-    else if (subscription.value) subscriptionPage.value = true;
+    window.ogamiDesktop?.ready();
+    await initializeWorkspace();
     window.addEventListener('pageshow', handlePageShow);
 });
 function handlePageShow(event) {
@@ -1112,6 +1181,7 @@ function handlePageShow(event) {
 onBeforeUnmount(() => {
     window.removeEventListener('keydown', handleDesignShortcut);
     window.removeEventListener('pageshow', handlePageShow);
+    if (unsubscribeDesktopSync) { unsubscribeDesktopSync(); unsubscribeDesktopSync = null; }
     samplePreviewRequestId++;
     if (samplePreviewUrl.value) URL.revokeObjectURL(samplePreviewUrl.value);
     endCanvasInteraction();
@@ -1188,12 +1258,17 @@ onBeforeUnmount(() => {
         </footer>
       </section>
     </div>
-    <template v-if="subscriptionPage && subscription">
+    <div v-if="initializing" role="status" class="mx-auto max-w-5xl px-5 py-8 text-slate-600">Loading company subscription…</div>
+    <template v-else-if="subscriptionPage && subscription">
       <ManualPayment :documents="subscription.documents" :ends-at="subscription.ends_at"
         :desktop-mode="desktopMode" :active-paid="subscription.active_paid" :user-name="userName" :user-email="userEmail"
-        @updated="loadSubscription" @back="enterLabelSystem"
+        @updated="handlePaymentUpdated" @back="returnToUpload"
         @document="id => { openLegalDocument(id); documentsModalOpen=true; termsAccepted=Boolean(subscription.terms_accepted_at); }" />
     </template>
+    <div v-else-if="subscriptionPage" class="mx-auto max-w-5xl px-5 py-8">
+      <p role="alert" class="text-red-800">{{ subscriptionLoadError || 'Could not load your subscription.' }}</p>
+      <button type="button" @click="initializeWorkspace" class="mt-3 rounded-lg bg-blue-700 px-4 py-2 font-semibold text-white">Retry</button>
+    </div>
     <template v-else>
     <header class="sticky top-0 z-10 border-b border-slate-200 bg-white">
       <div class="mx-auto flex h-16 max-w-7xl items-center gap-9 px-5">
@@ -1201,7 +1276,7 @@ onBeforeUnmount(() => {
         <nav class="flex h-full gap-2">
           <button v-for="page in ['upload','canva','history']" :key="page" @click="activePage=page" class="border-b-2 px-4 capitalize" :class="activePage===page?'border-blue-600 font-bold text-blue-700':'border-transparent text-slate-500'">{{ page==='canva'?'Canva Design':page }}</button><button @click="subscriptionPage=true; loadSubscription()" class="flex items-center gap-2 border-b-2 border-transparent px-4 font-semibold text-indigo-700"><span>Subscription</span><span v-if="subscription" class="rounded-full border px-2 py-0.5 text-[11px] font-bold" :class="subscriptionBadge.classes">{{ subscriptionBadge.label }}</span></button>
         </nav>
-        <div class="ml-auto flex items-center gap-3 text-xs text-slate-500"><span v-if="desktopMode" class="rounded-full bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">Offline · saved on this device</span><template v-else><a v-if="desktopInstallerUrl" :href="desktopInstallerUrl" download target="_blank" rel="noopener noreferrer" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-indigo-800 hover:bg-indigo-100">Download desktop app</a><button v-else type="button" disabled title="Set the desktop installer download URL to publish this download." class="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-400">Desktop app · preparing</button><span>{{ userName }}</span><button @click="logout" class="rounded-lg border border-slate-300 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">Sign out</button></template></div>
+        <div class="ml-auto flex items-center gap-3 text-xs text-slate-500"><span v-if="desktopMode" class="rounded-full bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">Offline · saved on this device</span><template v-else><a v-if="desktopInstallerUrl" :href="desktopInstallerUrl" download target="_blank" rel="noopener noreferrer" class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 font-semibold text-indigo-800 hover:bg-indigo-100">Download desktop app</a><button v-else type="button" disabled title="Set the desktop installer download URL to publish this download." class="cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-400">Desktop app · preparing</button></template><span>{{ userName }}</span><button @click="logout" class="rounded-lg border border-slate-300 px-3 py-2 font-medium text-slate-700 hover:bg-slate-50">Sign out</button></div>
       </div>
     </header>
     <ConnectionNotice />

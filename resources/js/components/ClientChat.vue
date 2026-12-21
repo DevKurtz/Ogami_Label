@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import Pusher from 'pusher-js';
+import { handleMessageEnter } from '../messageInput.js';
 
 const open = ref(false);
 const online = ref(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -150,7 +151,7 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <form @submit.prevent="send">
-        <textarea v-model="draft" :disabled="!online" maxlength="2000" rows="2" placeholder="Your message" class="w-full rounded-lg border p-2 disabled:bg-slate-100 disabled:text-slate-400"></textarea>
+        <textarea v-model="draft" :disabled="!online" maxlength="2000" rows="2" placeholder="Your message" @keydown.enter="handleMessageEnter($event, send)" class="w-full rounded-lg border p-2 disabled:bg-slate-100 disabled:text-slate-400"></textarea>
         <p v-if="error && online" role="alert" class="text-sm text-red-700">{{ error }}</p>
         <button :disabled="!online || busy || !draft.trim()" class="rounded-lg bg-blue-700 px-4 py-2 text-white disabled:opacity-50">Send</button>
       </form>
